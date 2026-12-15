@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      ENDURANCE_TEST_TOOLS: ${{ runner.temp }}/endurance-test-tools
+      ENDURANCE_TEST_TOOLS: /tmp/endurance-test-tools
       CI: 'true'
     steps:
       - uses: actions/checkout@v4
