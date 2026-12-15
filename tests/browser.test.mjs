@@ -923,3 +923,43 @@ test("Очистка с двух устройств защищает истор�
   await context.close();
   await peerContext.close();
 });
+
+test("Повреждённый манифест Firestore сохраняет локальную запись после перезагрузки и принимает исправление на той же ревизии", { timeout: 65_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await pageFor(context);
+  const email = `manifest-${crypto.randomUUID()}@example.test`;
+  const password = "SyntheticTest123";
+  await page.goto(origin);
+  await verifiedAccount(page, email, password);
+  await preparePlan(page);
+  await until(page, "#syncStatus", "synced");
+  const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+  const endpoint = `/users/${owner.localId}/profile/current`;
+  const manifest = await (await firestoreFetch(owner.idToken, endpoint)).json();
+  const damaged = { ...manifest.fields, schema: { integerValue: "999" } };
+  assert.equal((await firestoreFetch(owner.idToken, endpoint, "PATCH", { fields: damaged })).status, 200);
+  await until(page, "#syncStatus", "error");
+
+  const requests = [];
+  context.on("request", request => {
+    if (request.method() === "POST" && /\b(batchGet|runQuery|commit)\b/.test(new URL(request.url()).pathname)) requests.push(request.url());
+  });
+  await trainingDay(page);
+  await saveResult(page, "Локальная запись при повреждённом манифесте");
+  await page.reload();
+  await until(page, "#syncStatus", "error");
+  await trainingDay(page);
+  await until(page, "#sessionNotes", "Локальная запись при повреждённом манифесте");
+  await page.waitForTimeout(1700);
+  assert.deepEqual(requests, []);
+
+  assert.equal((await firestoreFetch(owner.idToken, endpoint, "PATCH", { fields: manifest.fields })).status, 200);
+  await until(page, "#syncStatus", "synced");
+  const repaired = await (await firestoreFetch(owner.idToken, endpoint)).json();
+  assert.equal(Number(repaired.fields.revision.integerValue), Number(manifest.fields.revision.integerValue) + 1);
+  const parent = `/users/${owner.localId}/programs/${repaired.fields.program.stringValue}`;
+  const results = await (await firestoreFetch(owner.idToken, `${parent}/results`)).json();
+  assert.equal(results.documents.length, 1);
+  assert.equal(JSON.parse(results.documents[0].fields.payload.stringValue).notes, "Локальная запись при повреждённом манифесте");
+  await context.close();
+});

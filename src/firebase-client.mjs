@@ -10,7 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js";
 import * as configuration from "./firebase-config.mjs";
 import { canonicalJSON, collections, parseRecordPayload, recordPayload, validateRecord } from "./app-data.mjs";
-import { CloudChangedError, CloudDataError } from "./sync.mjs";
+import { CloudChangedError, CloudDataError, CloudManifestError } from "./sync.mjs";
 import { assertCleanupPreview, cleanupBackup, cleanupPageSize, cleanupRecordLimit, obsoleteGeneration, previewGeneration } from "./cloud-cleanup.mjs";
 
 const maximumBatchPayload = 4_000_000;
@@ -26,7 +26,7 @@ function readManifest(snapshot) {
       !Number.isSafeInteger(revision) || revision < 1 || !versions || !Array.isArray(receipts) || receipts.length > receiptLimit ||
       !receipts.every(receipt => typeof receipt === "string" && operationPattern.test(receipt)) ||
       !collections.every(name => Number.isSafeInteger(versions[name]) && versions[name] >= 0 && versions[name] <= revision)) {
-    throw new CloudDataError("Неверная версия облачной программы");
+    throw new CloudManifestError("Неверная версия облачной программы");
   }
   return { schema, program, revision, receipts, versions: Object.fromEntries(collections.map(name => [name, versions[name]])) };
 }
@@ -120,11 +120,14 @@ export function createFirestoreAdapter(database, userId, signedIn) {
           next(null, false);
           return;
         }
+        let head;
         try {
-          next(readManifest(snapshot), true);
+          head = readManifest(snapshot);
         } catch (failure) {
           error(failure);
+          return;
         }
+        next(head, true);
       }, error);
     },
     async readHead() {

@@ -76,4 +76,10 @@ ENDURANCE_TEST_TOOLS=/tmp/endurance-lab-tests CHROMIUM_PATH=/usr/bin/chromium no
 
 Тестовый HTTP-сервер подставляет конфигурацию `demo-endurance-lab` и обслуживает SDK той же версии из npm. Проверки используют синтетические учётные записи и не подключаются к рабочему проекту.
 
+GitHub Actions запускает модульные и браузерные тесты, проверку `firestore.rules` и сравнение тренировочной логики при push и Pull Request в `main`. Браузерные проверки проходят в Chromium с Auth и Firestore Emulator. Для локального сравнения 384 недель с `main` используй команду ниже.
+
+```sh
+node tests/training-regression.mjs origin/main
+```
+
 Результаты аудита, ограничения и проверки после публикации приведены в [отчёте о ревью](docs/firebase-review.md). Версию кэша в `sw.js` обновляют при каждом изменении опубликованной оболочки.

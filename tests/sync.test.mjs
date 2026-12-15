@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { applyChanges, exportRecords, fromRecords } from "../src/app-data.mjs";
 import { initialApplication } from "../src/initial.mjs";
 import { addDays, makeChronologicalDays } from "../src/shared.mjs";
-import { CloudChangedError, startSync } from "../src/sync.mjs";
+import { CloudChangedError, CloudManifestError, startSync } from "../src/sync.mjs";
 import { createTraining } from "../src/training.mjs";
 
 Object.defineProperty(navigator, "onLine", { value: true });
@@ -22,6 +22,9 @@ function fixture({ records = recordsForPlan(), deleted = [] } = {}) {
   let head = { revision: 1, program, receipts: [] };
   let saved = { serial: 1, head, base: records, working: records, program, view: null };
   let watch;
+  let watchError;
+  let subscriptions = 0;
+  let headReads = 0;
   const attempts = [];
   const store = {
     load: async () => structuredClone(saved),
@@ -35,12 +38,17 @@ function fixture({ records = recordsForPlan(), deleted = [] } = {}) {
     return head;
   }
   const remote = {
-    watch(next) {
+    watch(next, error) {
+      subscriptions++;
       watch = next;
+      watchError = error;
       next(head, true);
       return () => { if (watch === next) watch = undefined; };
     },
-    readHead: async () => head,
+    readHead: async () => {
+      headReads++;
+      return head;
+    },
     read: async () => structuredClone(records),
     deletedRecords: async () => deleted,
     async commit(expected, nextProgram, changes, replace, operation, isCurrent) {
@@ -54,7 +62,12 @@ function fixture({ records = recordsForPlan(), deleted = [] } = {}) {
     session.setEnabled(true);
     return session;
   };
-  return { connect, remote, publish, attempts, saved: () => saved, records: () => records, head: () => head };
+  return {
+    connect, remote, publish, attempts, saved: () => saved, records: () => records, head: () => head,
+    failWatch: failure => watchError(failure),
+    refreshWatch: () => watch(head, true),
+    requests: () => ({ subscriptions, headReads })
+  };
 }
 
 async function until(predicate) {
@@ -239,6 +252,64 @@ test("Исчерпание квоты приостанавливает запи�
     await until(() => session.status().type === "synced");
     assert.ok(setup.records()["results/0-3"]);
     assert.equal(setup.records()["results/0-1"].notes, "Локальная очередь");
+  } finally {
+    session.close();
+  }
+});
+
+test("Повреждённый манифест сохраняет локальную очередь без опроса и восстанавливается на той же ревизии", async () => {
+  const setup = fixture();
+  const session = await setup.connect();
+  const corruption = new CloudManifestError("Повреждён манифест");
+  try {
+    assert.doesNotThrow(() => setup.failWatch(corruption));
+    assert.deepEqual(session.status(), { type: "error", error: corruption });
+    await changeNote(session, "0-1", "Локальная правка при повреждении");
+    session.requestChanges();
+    await delay(1650);
+    assert.deepEqual(setup.requests(), { subscriptions: 1, headReads: 0 });
+    assert.equal(setup.attempts.length, 0);
+    assert.equal(setup.saved().working["results/0-1"].notes, "Локальная правка при повреждении");
+    assert.equal(setup.saved().head.revision, 1);
+
+    setup.refreshWatch();
+    await until(() => session.status().type === "synced");
+    assert.equal(setup.attempts.length, 1);
+    assert.equal(setup.records()["results/0-1"].notes, "Локальная правка при повреждении");
+  } finally {
+    session.close();
+  }
+});
+
+test("Повреждение манифеста во время контрольного чтения останавливает повтор транзакции", async () => {
+  const setup = fixture();
+  const original = setup.remote.commit;
+  const corruption = new CloudManifestError("Повреждён манифест");
+  let reads = 0;
+  let writes = 0;
+  setup.remote.commit = async () => {
+    writes++;
+    throw new CloudChangedError();
+  };
+  setup.remote.readHead = async () => {
+    reads++;
+    throw corruption;
+  };
+  const session = await setup.connect();
+  try {
+    await changeNote(session, "0-1", "Очередь транзакции");
+    await until(() => session.status().error === corruption);
+    const pending = setup.saved().submission.operation;
+    await delay(1650);
+    assert.equal(reads, 1);
+    assert.equal(writes, 1);
+    assert.equal(setup.saved().submission.operation, pending);
+
+    setup.remote.commit = original;
+    setup.refreshWatch();
+    await until(() => session.status().type === "synced");
+    assert.equal(setup.attempts[0].operation, pending);
+    assert.equal(setup.records()["results/0-1"].notes, "Очередь транзакции");
   } finally {
     session.close();
   }

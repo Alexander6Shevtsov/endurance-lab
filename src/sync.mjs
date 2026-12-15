@@ -7,6 +7,7 @@ const transactionPayloadLimit = 4_000_000;
 
 export class CloudChangedError extends Error {}
 export class CloudDataError extends Error {}
+export class CloudManifestError extends CloudDataError {}
 
 function headRevision(head) {
   return head?.revision ?? 0;
@@ -79,6 +80,8 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
   let conflict;
   let error;
   let invalidRevision = null;
+  let manifestInvalid = false;
+  let manifestEvent = 0;
   let blocked = false;
   let writePaused = false;
 
@@ -121,7 +124,7 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
 
   function schedule(delay = 0) {
     clearTimeout(timer);
-    if (active && enabled && !blocked) timer = setTimeout(() => {
+    if (active && enabled && !blocked && !manifestInvalid) timer = setTimeout(() => {
       timer = undefined;
       if (running) requested = true;
       else void flush();
@@ -135,6 +138,8 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
       clearTimeout(connectionTimer);
       connectionTimedOut = false;
       seenHead = true;
+      manifestEvent++;
+      manifestInvalid = false;
       if (headRevision(head) >= headRevision(latestHead)) latestHead = head;
       retryDelay = retryMinimum;
       if (!writePaused && (invalidRevision === null || headRevision(head) > invalidRevision)) {
@@ -144,6 +149,15 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     }
     publish();
     if (connected && !writePaused && invalidRevision === null) schedule();
+  }
+
+  function pauseForManifest(failure) {
+    manifestInvalid = true;
+    clearTimeout(timer);
+    timer = undefined;
+    requested = false;
+    error = failure;
+    publish();
   }
 
   function startListener() {
@@ -156,16 +170,21 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
       }
     }, 8000);
     unsubscribe = remote.watch(acceptHead, failure => {
+      if (!active || !enabled) return;
+      if (failure instanceof CloudDataError) {
+        // The listener stays subscribed. A repaired manifest can keep the same revision.
+        manifestEvent++;
+        pauseForManifest(failure);
+        return;
+      }
       online = false;
       error = failure;
       publish();
-      if (failure instanceof CloudDataError) {
-        error = failure;
-        if (headRevision(latestHead) > headRevision(observed)) schedule();
-        else invalidRevision = headRevision(observed);
-        return;
+      if (failure?.code === "unavailable") {
+        // A terminal watch error requires a fresh subscription before any writes.
+        manifestInvalid = false;
+        schedule(retryDelay);
       }
-      if (failure?.code === "unavailable") schedule(retryDelay);
     });
   }
 
@@ -187,12 +206,12 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
       }
       incoming = { head, records };
     }
-    if (!canPull() || !active) return false;
+    if (!canPull() || !active || manifestInvalid) return false;
     let changed = false;
     const unlock = lockPresentation();
     try {
       await update(current => {
-        if (!canPull()) return current;
+        if (!canPull() || manifestInvalid) return current;
         const submitted = current.submission;
         const acknowledged = submitted && head?.receipts?.includes(submitted.operation) ? submitted : null;
         const base = acknowledged?.working ?? current.base;
@@ -230,7 +249,7 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
   }
 
   async function flush() {
-    if (!active || !enabled || blocked || writePaused || invalidRevision !== null || running || !navigator.onLine) return;
+    if (!active || !enabled || blocked || writePaused || manifestInvalid || invalidRevision !== null || running || !navigator.onLine) return;
     if (!seenHead || !online) {
       if (seenHead || error?.code === "unavailable") startListener();
       return;
@@ -238,9 +257,14 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     if (headRevision(latestHead) === headRevision(state.head) && !state.migration && !needsWrite(state)) return;
     running = true;
     const observed = latestHead;
+    const observedEvent = manifestEvent;
+    function handleManifestFailure(failure) {
+      if (manifestEvent === observedEvent && !manifestInvalid) pauseForManifest(failure);
+      else if (!manifestInvalid) schedule();
+    }
     try {
       publish();
-      if (!(await refresh(observed)) || conflict || !active || !enabled) return;
+      if (!(await refresh(observed)) || conflict || !active || !enabled || manifestInvalid) return;
       if (error instanceof CloudDataError) error = undefined;
       const snapshot = state;
       let submitted = snapshot.submission;
@@ -254,7 +278,7 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
         submitted = { operation, program, source: snapshot.program, working: snapshot.working, replace };
         await update(current => ({ ...current, submission: submitted }));
       }
-      const isCurrent = () => active && enabled;
+      const isCurrent = () => active && enabled && !manifestInvalid;
       if (!isCurrent()) return;
       const records = submitted.replace ? submitted.working : difference(snapshot.base, submitted.working);
       const committed = await remote.commit(snapshot.head, submitted.program, records, submitted.replace, submitted.operation, isCurrent);
@@ -265,16 +289,21 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
         program: current.program === submitted.source ? submitted.program : current.program
       }));
       if (headRevision(latestHead) < headRevision(committed)) latestHead = committed;
-      error = undefined;
+      if (!manifestInvalid) error = undefined;
       retryDelay = retryMinimum;
       schedule();
     } catch (failure) {
-      if (!active || blocked) return;
+      if (!active || blocked || !enabled || manifestInvalid) return;
+      if (failure instanceof CloudManifestError) {
+        handleManifestFailure(failure);
+        return;
+      }
       if (failure instanceof CloudChangedError) {
         if (!enabled) return;
         if (headRevision(latestHead) <= headRevision(observed)) {
           try {
             const head = await remote.readHead();
+            if (manifestInvalid || !active || !enabled) return;
             if (headRevision(head) >= headRevision(latestHead)) latestHead = head;
             if (headRevision(latestHead) <= headRevision(observed)) {
               error = new CloudDataError("Облачные записи опережают манифест");
@@ -282,11 +311,24 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
               return;
             }
           } catch (readError) {
+            if (manifestInvalid || !active || !enabled) return;
+            if (readError instanceof CloudManifestError) {
+              handleManifestFailure(readError);
+              return;
+            }
             error = readError;
             if (readError?.code === "unavailable") online = false;
           }
         }
         schedule(400);
+        return;
+      }
+      if (failure instanceof CloudDataError) {
+        if (headRevision(latestHead) > headRevision(observed)) schedule();
+        else {
+          error = failure;
+          invalidRevision = headRevision(observed);
+        }
         return;
       }
       if (failure?.code === "unavailable" || failure?.code === "deadline-exceeded") {
@@ -326,10 +368,11 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
   }
 
   async function migrate(guest, expectedRevision, guestHash) {
+    if (manifestInvalid) throw new CloudChangedError();
     const source = exportRecords(guest);
     const deleted = new Set(await remote.deletedRecords(state.head));
     await update(current => {
-      if (!enabled || !seenHead || !online || needsWrite(current) || headRevision(current.head) !== expectedRevision ||
+      if (!enabled || !seenHead || !online || manifestInvalid || needsWrite(current) || headRevision(current.head) !== expectedRevision ||
           headRevision(latestHead) !== expectedRevision) throw new CloudChangedError();
       const previousGuest = current.guestSnapshot ?? {};
       const additions = Object.fromEntries(Object.entries(difference(previousGuest, source)).filter(([name, value]) => {
@@ -348,11 +391,11 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
   }
 
   async function resolve(useLocal, expectedHead) {
-    if (!conflict || !incoming || expectedHead !== headRevision(incoming.head) || expectedHead !== headRevision(latestHead)) throw new CloudChangedError();
+    if (manifestInvalid || !conflict || !incoming || expectedHead !== headRevision(incoming.head) || expectedHead !== headRevision(latestHead)) throw new CloudChangedError();
     const resolution = conflict;
     const cloud = incoming;
     await update(current => {
-      if (expectedHead !== headRevision(latestHead)) throw new CloudChangedError();
+      if (manifestInvalid || expectedHead !== headRevision(latestHead)) throw new CloudChangedError();
       const { head, records } = cloud;
       if (resolution.whole) {
         return {
@@ -396,7 +439,7 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
       if (blocked) return false;
       writePaused = false;
       invalidRevision = null;
-      error = undefined;
+      if (!manifestInvalid) error = undefined;
       if (enabled) startListener();
       requestChanges();
       return true;
