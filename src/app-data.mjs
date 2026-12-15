@@ -1,0 +1,342 @@
+import { initialApplication } from "./initial.mjs";
+import { addDays, daysInfo, exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
+
+export const collections = ["profile", "plans", "results", "exercises", "maxima"];
+export const backupLimit = 2_000_000;
+const dayKeyPattern = /^(0|[1-9][0-9]?)-([0-6])$/;
+const safeId = /^[a-zA-Z0-9_-]{1,100}$/;
+const bands = ["off", "light", "mediumLight", "mediumHeavy", "heavy", "medium", "extra"];
+const roles = ["strength", "density", "long", "testPulls", "testPushes", "testSquats"];
+
+function invalid() {
+  throw new Error("Некорректные данные Endurance Lab");
+}
+
+function object(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
+  return value;
+}
+
+function integer(value, minimum, maximum) {
+  if (!Number.isInteger(value) || value < minimum || value > maximum) invalid();
+  return value;
+}
+
+function number(value, minimum, maximum) {
+  if (!Number.isFinite(value) || value < minimum || value > maximum) invalid();
+  return value;
+}
+
+function text(value, maximum) {
+  if (typeof value !== "string" || value.length > maximum) invalid();
+  return value;
+}
+
+function flag(value) {
+  if (typeof value !== "boolean") invalid();
+  return value;
+}
+
+function choice(value, options) {
+  if (!options.includes(value)) invalid();
+  return value;
+}
+
+function date(value) {
+  if (typeof value !== "string" || !validISODate(value)) invalid();
+  return value;
+}
+
+function timestamp(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(value) || !Number.isFinite(Date.parse(value))) invalid();
+  return value;
+}
+
+function identifier(value) {
+  if (typeof value !== "string" || !safeId.test(value) || Object.hasOwn(Object.prototype, value)) invalid();
+  return value;
+}
+
+function array(value, limit, normalize) {
+  if (!Array.isArray(value) || value.length > limit) invalid();
+  return value.map(normalize);
+}
+
+function exerciseNumbers(source, minimum) {
+  object(source);
+  return Object.fromEntries(exerciseKeys.map(exercise => [exercise, integer(source[exercise], minimum, 9999)]));
+}
+
+function band(value) {
+  const validated = choice(value, bands);
+  if (validated === "medium") return "mediumLight";
+  if (validated === "extra") return "heavy";
+  return validated;
+}
+
+function weekDays(value) {
+  return [...new Set(array(value, 7, item => integer(item, 0, 6)))].sort((first, second) => first - second);
+}
+
+function settings(value) {
+  object(value);
+  const defaults = initialApplication().settings;
+  const sourceBands = value.bands === undefined ? defaults.bands : object(value.bands);
+  const normalizedBands = { pushes: band(sourceBands.pushes ?? defaults.bands.pushes), squats: band(sourceBands.squats ?? defaults.bands.squats) };
+  return {
+    technique: choice(value.technique ?? defaults.technique, ["strict", "kipping", "butterfly"]),
+    bandsEnabled: value.bandsEnabled === undefined ? Object.values(normalizedBands).some(level => level !== "off") : flag(value.bandsEnabled),
+    bands: normalizedBands,
+    bandOverrideWeek: integer(value.bandOverrideWeek ?? 0, 0, 64),
+    crossfitDays: weekDays(value.crossfitDays ?? defaults.crossfitDays),
+    startDate: date(value.startDate ?? defaults.startDate)
+  };
+}
+
+function task(value) {
+  object(value);
+  const test = flag(value.test ?? false);
+  const sets = integer(value.sets, 1, 100);
+  const reps = integer(value.reps, test ? 0 : 1, 9999);
+  return {
+    taskId: identifier(value.taskId),
+    exercise: choice(value.exercise, exerciseKeys),
+    sets, reps, test,
+    target: integer(value.target ?? (test ? 0 : sets * reps), 0, 99999),
+    description: text(value.description ?? "", 2500),
+    tag: text(value.tag ?? "", 300),
+    bandCode: band(value.bandCode ?? "off"),
+    strengthBand: flag(value.strengthBand ?? false),
+    targetRPE: value.targetRPE == null ? null : integer(value.targetRPE, 1, 10),
+    rangeMax: value.rangeMax == null ? null : integer(value.rangeMax, 1, 9999)
+  };
+}
+
+function plan(value) {
+  object(value);
+  const index = integer(value.index, 0, 63);
+  const startDate = date(value.startDate);
+  const days = array(value.days, 7, (rawDay, offset) => {
+    object(rawDay);
+    const dayIndex = integer(rawDay.index, 0, 6);
+    const dayDate = date(rawDay.date);
+    if (dayDate !== addDays(startDate, offset) || weekdayIndex(dayDate) !== dayIndex) invalid();
+    const tasks = array(rawDay.tasks, 30, task);
+    if (new Set(tasks.map(item => item.taskId)).size !== tasks.length) invalid();
+    return {
+      ...daysInfo[dayIndex], index: dayIndex, date: dayDate,
+      kind: choice(rawDay.kind, ["training", "recovery", "rest", "crossfit"]),
+      role: rawDay.role == null ? null : choice(rawDay.role, roles),
+      crossfit: flag(rawDay.crossfit ?? false), tasks
+    };
+  });
+  if (days.length !== 7) invalid();
+  return {
+    index, weekNumber: integer(value.weekNumber ?? index + 1, index + 1, index + 1), startDate,
+    maxima: exerciseNumbers(value.maxima, 1),
+    adjustment: number(value.adjustment, 0.1, 5),
+    rationale: text(value.rationale ?? "", 2500),
+    testWeek: flag(value.testWeek ?? false), deloadWeek: flag(value.deloadWeek ?? false),
+    crossfitDays: weekDays(value.crossfitDays ?? []),
+    crossfitFactor: number(value.crossfitFactor ?? 1, 0.1, 1), days
+  };
+}
+
+function taskValues(source, normalize) {
+  const entries = Object.entries(object(source));
+  if (entries.length > 30) invalid();
+  return Object.fromEntries(entries.map(([name, value]) => [identifier(name), normalize(value)]));
+}
+
+function result(value) {
+  object(value);
+  const clean = { saved: flag(value.saved) };
+  if (value.checks !== undefined) clean.checks = taskValues(value.checks, flag);
+  if (value.actual !== undefined) clean.actual = taskValues(value.actual, amount => integer(amount, 0, 99999));
+  if (value.taskExertions !== undefined) clean.taskExertions = taskValues(value.taskExertions, amount => integer(amount, 5, 10));
+  if (value.exertion !== undefined) clean.exertion = integer(value.exertion, 5, 10);
+  if (value.pain !== undefined) clean.pain = flag(value.pain);
+  if (value.notes !== undefined) clean.notes = text(value.notes, 1000);
+  if (value.updatedAt !== undefined) clean.updatedAt = timestamp(value.updatedAt);
+  return clean;
+}
+
+function customExercise(value) {
+  object(value);
+  return {
+    id: identifier(value.id), exercise: choice(value.exercise, [...exerciseKeys, "other"]),
+    label: text(value.label, 70), sets: integer(value.sets, 1, 30), reps: integer(value.reps, 1, 2000),
+    bandCode: band(value.bandCode), exertion: integer(value.exertion, 5, 10), pain: flag(value.pain),
+    createdAt: timestamp(value.createdAt)
+  };
+}
+
+function maximum(value) {
+  object(value);
+  return { week: integer(value.week, 0, 64), key: choice(value.key, exerciseKeys), amount: integer(value.amount, 1, 9999), date: timestamp(value.date) };
+}
+
+function checkedDayKey(value, weeks = 64) {
+  const match = dayKeyPattern.exec(value);
+  if (!match || Number(match[1]) >= weeks) invalid();
+  return value;
+}
+
+export function validateRecord(name, value) {
+  const [collection, documentId, extra] = name.split("/");
+  if (!documentId || extra !== undefined) invalid();
+  if (collection === "profile") {
+    if (documentId === "goals") return exerciseNumbers(value, 1);
+    if (documentId === "settings") return settings(value);
+    if (documentId === "baseline") {
+      object(value);
+      return { values: exerciseNumbers(value.values, 0), strictPulls: integer(value.strictPulls, 0, 9999) };
+    }
+  }
+  if (collection === "plans") {
+    const clean = plan(value);
+    if (String(clean.index) !== documentId) invalid();
+    return clean;
+  }
+  if (collection === "results") {
+    checkedDayKey(documentId);
+    return result(value);
+  }
+  if (collection === "exercises") {
+    const offset = documentId.indexOf("_");
+    checkedDayKey(documentId.slice(0, offset));
+    const clean = customExercise(value);
+    if (offset < 0 || clean.id !== documentId.slice(offset + 1)) invalid();
+    return clean;
+  }
+  if (collection === "maxima") {
+    const clean = maximum(value);
+    if (documentId !== `${clean.week}-${clean.key}`) invalid();
+    return clean;
+  }
+  invalid();
+}
+
+export function viewOf(application) {
+  return { step: application.step, viewWeek: application.viewWeek, selectedDay: application.selectedDay };
+}
+
+export function exportRecords(application) {
+  const { goals, ...configuration } = application.settings;
+  const records = {
+    "profile/goals": goals,
+    "profile/settings": configuration,
+    "profile/baseline": { values: application.baseline, strictPulls: application.strictPulls }
+  };
+  for (const entry of application.plans) records[`plans/${entry.index}`] = entry;
+  for (const [dayKey, entry] of Object.entries(application.logs)) records[`results/${dayKey}`] = entry;
+  for (const [dayKey, entries] of Object.entries(application.customSessions)) {
+    for (const entry of entries) records[`exercises/${dayKey}_${entry.id}`] = entry;
+  }
+  for (const entry of application.manualMaxima) records[`maxima/${entry.week}-${entry.key}`] = entry;
+  return records;
+}
+
+export function fromRecords(records, view = null) {
+  const application = initialApplication();
+  application.settings = { ...application.settings, ...records["profile/settings"], goals: records["profile/goals"] ?? application.settings.goals };
+  application.baseline = records["profile/baseline"]?.values ?? application.baseline;
+  application.strictPulls = records["profile/baseline"]?.strictPulls ?? 0;
+  for (const [name, entry] of Object.entries(records)) {
+    const [collection, documentId] = name.split("/");
+    if (collection === "plans") application.plans[entry.index] = entry;
+    if (collection === "results") application.logs[documentId] = entry;
+    if (collection === "exercises") (application.customSessions[documentId.split("_", 1)[0]] ??= []).push(entry);
+    if (collection === "maxima") application.manualMaxima.push(entry);
+  }
+  for (const entries of Object.values(application.customSessions)) {
+    entries.sort((first, second) => first.createdAt.localeCompare(second.createdAt) || first.id.localeCompare(second.id));
+  }
+  application.manualMaxima.sort((first, second) => first.week - second.week || exerciseKeys.indexOf(first.key) - exerciseKeys.indexOf(second.key));
+  validateRelationships(application);
+  application.step = view?.step ?? (application.plans.length ? 3 : 0);
+  if (application.step === 3 && !application.plans.length) application.step = 0;
+  application.viewWeek = Math.min(view?.viewWeek ?? Math.max(0, application.plans.length - 1), Math.max(0, application.plans.length - 1));
+  application.selectedDay = view?.selectedDay ?? application.plans[application.viewWeek]?.days[0].index ?? 1;
+  return application;
+}
+
+function validateRelationships(application) {
+  const weeks = application.plans.length;
+  for (let index = 0; index < weeks; index++) {
+    if (!application.plans[index] || application.plans[index].startDate !== addDays(application.settings.startDate, index * 7)) invalid();
+  }
+  for (const name of [...Object.keys(application.logs), ...Object.keys(application.customSessions)]) checkedDayKey(name, weeks);
+  if (application.manualMaxima.some(entry => entry.week > weeks)) invalid();
+}
+
+export function validateBackup(source) {
+  object(source);
+  if (source.version !== 1) invalid();
+  const configuration = settings(source.settings);
+  const application = {
+    version: 1,
+    settings: { ...configuration, goals: exerciseNumbers(source.settings.goals, 1) },
+    baseline: exerciseNumbers(source.baseline, 0),
+    strictPulls: integer(source.strictPulls ?? 0, 0, 9999),
+    plans: array(source.plans, 64, (entry, index) => validateRecord(`plans/${index}`, entry)),
+    logs: Object.fromEntries(Object.entries(object(source.logs)).map(([name, entry]) => [checkedDayKey(name), result(entry)])),
+    customSessions: Object.fromEntries(Object.entries(object(source.customSessions ?? {})).map(([name, entries]) => {
+      const normalized = array(entries, 10000, customExercise);
+      if (new Set(normalized.map(entry => entry.id)).size !== normalized.length) invalid();
+      return [checkedDayKey(name), normalized];
+    })),
+    manualMaxima: array(source.manualMaxima ?? [], 195, maximum),
+    step: integer(source.step ?? 0, 0, 3),
+    viewWeek: integer(source.viewWeek ?? 0, 0, 63),
+    selectedDay: integer(source.selectedDay ?? 1, 0, 6)
+  };
+  if (new Set(application.manualMaxima.map(entry => `${entry.week}-${entry.key}`)).size !== application.manualMaxima.length) invalid();
+  validateRelationships(application);
+  return fromRecords(exportRecords(application), viewOf(application));
+}
+
+function comparable(value) {
+  if (Array.isArray(value)) return value.map(comparable);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map(property => [property, comparable(value[property])]));
+  }
+  return value;
+}
+
+export function canonicalJSON(value) {
+  return JSON.stringify(comparable(value));
+}
+
+function recordEquals(name, first, second) {
+  if (first === second) return true;
+  if (first && second && name.startsWith("results/")) {
+    const { updatedAt: firstTime, ...firstResult } = first;
+    const { updatedAt: secondTime, ...secondResult } = second;
+    return canonicalJSON(firstResult) === canonicalJSON(secondResult);
+  }
+  return canonicalJSON(first) === canonicalJSON(second);
+}
+
+export function difference(base, next) {
+  const names = new Set([...Object.keys(base), ...Object.keys(next)]);
+  return Object.fromEntries([...names].filter(name => !recordEquals(name, base[name], next[name])).map(name => [name, next[name] ?? null]));
+}
+
+export function applyChanges(records, changes) {
+  const updated = { ...records };
+  for (const [name, value] of Object.entries(changes)) {
+    if (value === null) delete updated[name];
+    else updated[name] = value;
+  }
+  return updated;
+}
+
+export function threeWay(base, local, remote) {
+  const localChanges = difference(base, local);
+  const remoteChanges = difference(base, remote);
+  const conflicts = Object.keys(localChanges).filter(name => Object.hasOwn(remoteChanges, name) && !recordEquals(name, localChanges[name], remoteChanges[name]));
+  const distinct = Object.fromEntries(Object.entries(localChanges).filter(([name, value]) => !recordEquals(name, value, remote[name] ?? null)));
+  const merged = applyChanges(remote, distinct);
+  return { merged, conflicts, localChanges, remoteChanges };
+}

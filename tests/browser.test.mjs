@@ -1,0 +1,491 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, before, test } from "node:test";
+import { initialApplication } from "../src/initial.mjs";
+import { createTraining } from "../src/training.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const dependencies = process.env.ENDURANCE_TEST_TOOLS
+  ? createRequire(join(process.env.ENDURANCE_TEST_TOOLS, "package.json"))
+  : createRequire(import.meta.url);
+const { chromium } = dependencies("playwright-core");
+const sdkDirectory = dirname(dependencies.resolve("firebase/package.json"));
+const emulatorProject = "demo-endurance-lab";
+const firestoreOrigin = "http://127.0.0.1:8189";
+const authOrigin = "http://127.0.0.1:9199";
+const configSource = `export const firebaseConfig = {
+  apiKey: "demo-api-key",
+  authDomain: "demo-endurance-lab.firebaseapp.com",
+  projectId: "${emulatorProject}",
+  appId: "demo-app"
+}; export const firebaseEmulators = { auth: 9199, firestore: 8189 };`;
+
+let browser;
+let server;
+let origin;
+const errors = [];
+
+before(async () => {
+  server = createServer(async (request, response) => {
+    try {
+      const pathname = new URL(request.url, "http://localhost").pathname;
+      if (!pathname.startsWith("/endurance-lab/")) {
+        response.writeHead(404).end();
+        return;
+      }
+      const filename = pathname.slice("/endurance-lab/".length) || "index.html";
+      let body;
+      if (filename === "src/firebase-config.mjs") {
+        body = configSource;
+      } else if (/^firebase-sdk\/firebase-(app|auth|firestore)\.js$/.test(filename)) {
+        body = await readFile(join(sdkDirectory, filename.split("/").at(-1)), "utf8");
+      } else {
+        const path = resolve(root, filename);
+        if (relative(root, path).startsWith("..")) throw new Error("Forbidden path");
+        body = await readFile(path, "utf8");
+      }
+      body = body.replaceAll("https://www.gstatic.com/firebasejs/12.7.0/", `http://${request.headers.host}/endurance-lab/firebase-sdk/`);
+      response.writeHead(200, {
+        "Content-Type": filename.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8"
+      }).end(body);
+    } catch {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${server.address().port}/endurance-lab/`;
+  browser = await chromium.launch({
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+    args: ["--no-sandbox"]
+  });
+});
+
+after(async () => {
+  await browser?.close();
+  await new Promise(resolve => server.close(resolve));
+  assert.deepEqual(errors, [], "Необработанные ошибки браузера");
+});
+
+async function pageFor(context) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", error => errors.push(error.message));
+  return page;
+}
+
+function action(page, name, extra = "") {
+  return page.locator(`[data-action="${name}"]${extra}`).first();
+}
+
+function accountAction(page, name) {
+  return page.locator(`[data-account="${name}"]`);
+}
+
+async function until(page, selector, expected) {
+  await page.waitForFunction(({ selector, expected }) => {
+    const element = document.querySelector(selector);
+    return element?.value === expected || element?.textContent === expected || element?.dataset.state === expected;
+  }, { selector, expected }, { timeout: 25_000 });
+}
+
+async function accountMenu(page) {
+  if (!await page.locator("#accountDialog").isVisible()) await page.locator("#accountTrigger").click();
+}
+
+async function closeAccount(page) {
+  if (await page.locator("#accountDialog").isVisible()) await accountAction(page, "close").click();
+}
+
+async function preparePlan(page, goal = "106", extraCrossfit = false) {
+  await action(page, "navigate", '[data-index="1"]').click();
+  await page.locator("#goal_pulls").fill(goal);
+  await page.locator("#goalStartDate").fill("2026-03-02");
+  if (extraCrossfit) await page.locator('input[name="crossfitDay"][value="0"]').check();
+  await action(page, "continue-to-maxima").click();
+  await page.locator("#baseline_pulls").fill("18");
+  await page.locator("#baseline_pushes").fill("42");
+  await page.locator("#baseline_squats").fill("80");
+  await page.locator("#baseline_strictPulls").fill("6");
+  await action(page, "calculate-first-week").click();
+  await action(page, "generate-next").waitFor();
+}
+
+async function trainingDay(page, position = 0) {
+  let count = 0;
+  for (const chip of await page.locator(".day-chip").all()) {
+    await selectDay(page, chip);
+    if (await page.locator("#sessionNotes").isVisible()) {
+      if (position === count) return;
+      count++;
+    }
+  }
+  assert.fail("Профильная тренировка не найдена");
+}
+
+async function selectDay(page, chip) {
+  const index = await chip.getAttribute("data-index");
+  if (await chip.getAttribute("aria-pressed") !== "true") await chip.click();
+  await page.locator(`.day-chip[data-index="${index}"][aria-pressed="true"]`).waitFor();
+}
+
+async function saveResult(page, note, amount = "13") {
+  const check = page.locator("[data-task-check]").first();
+  if (!await check.isChecked()) await check.check();
+  await page.locator("[data-task-actual]").first().fill(amount);
+  await page.locator("#sessionExertion").selectOption("7");
+  await page.locator("#sessionNotes").fill(note);
+  await action(page, "save-session").click();
+  await until(page, "#sessionNotes", note);
+  await page.getByText("✓ Результат записан").waitFor();
+}
+
+async function signUp(page, email, password) {
+  await accountMenu(page);
+  await accountAction(page, "register").click();
+  await page.locator("#accountEmail").fill(email);
+  await page.locator("#accountPassword").fill(password);
+  await page.getByRole("button", { name: "Создать аккаунт" }).click();
+  await until(page, "#syncStatus", "verify");
+  await page.getByText("Письмо с подтверждением отправлено.").waitFor();
+}
+
+async function signIn(page, email, password) {
+  await accountMenu(page);
+  await page.locator("#accountEmail").fill(email);
+  await page.locator("#accountPassword").fill(password);
+  await page.getByRole("button", { name: "Войти", exact: true }).click();
+  await until(page, "#syncStatus", "synced");
+  await closeAccount(page);
+}
+
+async function postAuth(pathname, payload) {
+  const response = await fetch(`${authOrigin}/identitytoolkit.googleapis.com/v1/${pathname}?key=demo-api-key`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json();
+  assert.ok(response.ok, JSON.stringify(result));
+  return result;
+}
+
+async function oobCode(email, type) {
+  const response = await fetch(`${authOrigin}/emulator/v1/projects/${emulatorProject}/oobCodes`);
+  assert.ok(response.ok);
+  const { oobCodes } = await response.json();
+  const entry = oobCodes.findLast(entry => entry.email === email && entry.requestType === type);
+  assert.ok(entry, `Письмо ${type} для тестового аккаунта не найдено`);
+  return entry.oobCode;
+}
+
+test("Локальная программа, тренировки, JSON, мобильная ширина и запуск без сети", { timeout: 75_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true });
+  const page = await pageFor(context);
+  await page.goto(origin);
+  await action(page, "navigate", '[data-index="1"]').click();
+  await page.locator("#goal_pulls").fill("0");
+  await action(page, "continue-to-maxima").click();
+  await page.locator("#goalValidationMessage").waitFor();
+  await preparePlan(page, "106", true);
+  await trainingDay(page);
+  await saveResult(page, "Локальный результат");
+  await action(page, "edit-maxima").click();
+  await page.locator("#max_pulls").fill("21");
+  await action(page, "save-maxima").click();
+  await page.getByText("21 / 106").waitFor();
+
+  for (const chip of await page.locator(".day-chip").all()) {
+    await selectDay(page, chip);
+    if (await page.locator("#recoveryComplete").isVisible()) break;
+  }
+  await page.locator("#recoveryComplete").check();
+  await action(page, "save-recovery").click();
+  await action(page, "add-custom").click();
+  await page.locator("#customExercise").selectOption("other");
+  await page.locator("#customOther").fill("Тяга");
+  await action(page, "save-custom").click();
+  await page.getByText("Тяга", { exact: true }).waitFor();
+  await action(page, "edit-custom").click();
+  await page.locator("#customOther").fill("Тяга с резинкой");
+  await action(page, "save-custom").click();
+  await page.getByText("Тяга с резинкой", { exact: true }).waitFor();
+
+  for (const chip of await page.locator(".day-chip").all()) {
+    await selectDay(page, chip);
+    if (await page.locator("#crossfitComplete").isVisible()) break;
+  }
+  await page.locator("#crossfitComplete").check();
+  await page.locator("#crossfitRPE").selectOption("8");
+  await action(page, "save-crossfit").click();
+  await page.getByText("CrossFit учтён при планировании следующей недели.").waitFor();
+  await action(page, "generate-next").click();
+  await action(page, "confirm-pending").click();
+  await page.getByText(/НЕДЕЛЯ 02/).first().waitFor();
+  await action(page, "previous-week").click();
+  await action(page, "edit-date").click();
+  await page.locator("#goalStartDate").fill("2026-03-03");
+  await action(page, "continue-to-maxima").click();
+  await action(page, "confirm-pending").click();
+  await action(page, "export-backup").waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.evaluate(() => { window.print = () => { document.body.dataset.printed = "true"; }; });
+  await action(page, "print-plan").click();
+  await page.locator('body[data-printed="true"]').waitFor();
+  await page.getByText("История и график прогресса").click();
+  await page.getByRole("img", { name: /График подтверждённых максимумов/ }).waitFor();
+
+  const downloadEvent = page.waitForEvent("download");
+  await action(page, "export-backup").click();
+  const exported = JSON.parse(await readFile(await (await downloadEvent).path(), "utf8"));
+  assert.equal(exported.plans.length, 2);
+  assert.equal(exported.plans[0].startDate, "2026-03-03");
+  assert.ok(Object.values(exported.logs).some(item => item.notes === "Локальный результат"));
+  assert.ok(Object.values(exported.customSessions).flat().some(item => item.label === "Тяга с резинкой"));
+  assert.equal(exported.manualMaxima.find(item => item.key === "pulls").amount, 21);
+
+  await action(page, "reset-all").click();
+  await action(page, "confirm-pending").click();
+  await page.getByRole("heading", { name: /Больше повторений/ }).waitFor();
+  await page.locator("#backupFile").setInputFiles({
+    name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(exported))
+  });
+  await action(page, "confirm-pending").click();
+  await action(page, "edit-maxima").waitFor();
+  const malicious = structuredClone(exported);
+  malicious.plans[0].days[0].tasks = [{ taskId: '"><script>', exercise: "pulls", sets: 1, reps: 1 }];
+  await page.locator("#backupFile").setInputFiles({
+    name: "invalid.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(malicious))
+  });
+  await page.getByText("Не удалось прочитать резервную копию. Проверь формат файла.").waitFor();
+
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+  await context.setOffline(true);
+  await page.reload();
+  await action(page, "edit-maxima").waitFor();
+  await until(page, "#syncStatus", "local");
+  await context.close();
+});
+
+test("Auth и Firestore на двух устройствах, миграция, конфликты, офлайн и правила", { timeout: 160_000 }, async () => {
+  const firstDevice = await browser.newContext();
+  const secondDevice = await browser.newContext({ serviceWorkers: "block", viewport: { width: 390, height: 840 } });
+  const first = await pageFor(firstDevice);
+  const second = await pageFor(secondDevice);
+  const suffix = Date.now();
+  const email = `athlete-${suffix}@example.test`;
+  const otherEmail = `different-${suffix}@example.test`;
+  const password = "SyntheticPass123";
+  await first.goto(origin);
+  await preparePlan(first);
+  await trainingDay(first);
+  await saveResult(first, "Переносимая тренировка");
+  await signUp(first, email, password);
+  assert.equal(await first.locator('[data-action="navigate"][data-index="3"]').isDisabled(), true);
+  await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+  await accountAction(first, "verify").click();
+  await until(first, "#syncStatus", "synced");
+  await accountAction(first, "migrate").click();
+  await first.getByRole("heading", { name: "Скопировать локальный прогресс?" }).waitFor();
+  await accountAction(first, "cancel-migration").click();
+  assert.equal(await first.locator('[data-action="navigate"][data-index="3"]').isDisabled(), true);
+  await accountAction(first, "migrate").click();
+  await accountAction(first, "confirm-migration").click();
+  await until(first, "#syncStatus", "synced");
+  await closeAccount(first);
+  await trainingDay(first);
+  await until(first, "#sessionNotes", "Переносимая тренировка");
+  await first.reload();
+  await until(first, "#syncStatus", "synced");
+  await first.waitForFunction(async () => Boolean(await caches.match(new URL("./firebase-sdk/firebase-auth.js", location.href))));
+
+  await second.goto(origin);
+  await signIn(second, email, password);
+  await trainingDay(second);
+  await until(second, "#sessionNotes", "Переносимая тренировка");
+
+  await firstDevice.setOffline(true);
+  await until(first, "#syncStatus", "offline");
+  await trainingDay(first);
+  await saveResult(first, "Офлайн версия", "22");
+  await first.reload();
+  await until(first, "#syncStatus", "offline");
+  await trainingDay(first);
+  await until(first, "#sessionNotes", "Офлайн версия");
+  await trainingDay(second);
+  await saveResult(second, "Облачная версия", "30");
+  await until(second, "#syncStatus", "synced");
+  await firstDevice.setOffline(false);
+  await until(first, "#syncStatus", "conflict");
+  await trainingDay(first);
+  await until(first, "#sessionNotes", "Офлайн версия");
+  await accountMenu(first);
+  const conflictExport = first.waitForEvent("download");
+  await accountAction(first, "export-cloud").click();
+  const cloudBackup = JSON.parse(await readFile(await (await conflictExport).path(), "utf8"));
+  assert.equal(Object.values(cloudBackup.logs).length, 1);
+  assert.equal(Object.values(cloudBackup.logs)[0].notes, "Облачная версия");
+  await accountAction(first, "keep-cloud").click();
+  await until(first, "#syncStatus", "synced");
+  await closeAccount(first);
+  await until(first, "#sessionNotes", "Облачная версия");
+
+  await firstDevice.setOffline(true);
+  await until(first, "#syncStatus", "offline");
+  await trainingDay(first, 1);
+  await saveResult(first, "Независимая запись", "20");
+  await trainingDay(second);
+  await saveResult(second, "Актуальное значение", "33");
+  await until(second, "#syncStatus", "synced");
+  await firstDevice.setOffline(false);
+  await until(first, "#syncStatus", "synced");
+  await trainingDay(second, 1);
+  await until(second, "#sessionNotes", "Независимая запись");
+
+  await firstDevice.setOffline(true);
+  await trainingDay(first);
+  await saveResult(first, "Подтверждённая локальная версия", "35");
+  await trainingDay(second);
+  await saveResult(second, "Конкурирующее изменение", "34");
+  await until(second, "#syncStatus", "synced");
+  await firstDevice.setOffline(false);
+  await until(first, "#syncStatus", "conflict");
+  await accountMenu(first);
+  await accountAction(first, "keep-local").click();
+  await until(first, "#syncStatus", "synced");
+  await closeAccount(first);
+  await until(second, "#sessionNotes", "Подтверждённая локальная версия");
+
+  const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+  const documentEndpoint = `${firestoreOrigin}/v1/projects/${emulatorProject}/databases/(default)/documents`;
+  const ownPath = `${documentEndpoint}/users/${owner.localId}/profile/current`;
+  const request = (url, token, options = {}) => fetch(url, {
+    ...options,
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers }
+  });
+  assert.equal((await request(ownPath, owner.idToken)).status, 200);
+  assert.equal((await request(ownPath)).status, 403);
+  const nested = await (await request(ownPath, owner.idToken)).json();
+  const programPath = `${documentEndpoint}/users/${owner.localId}/programs/${nested.fields.program.stringValue}`;
+  const logs = await (await request(`${programPath}/results`, owner.idToken)).json();
+  assert.equal(logs.documents.length, 2);
+  const testWrite = { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fields: {} }) };
+  assert.equal((await request(`${programPath}/plans/7`, undefined, testWrite)).status, 403);
+  assert.equal((await request(`${programPath}/privateData/check`, owner.idToken, testWrite)).status, 200);
+
+  const migrationDevice = await browser.newContext({ serviceWorkers: "block" });
+  const migrationPage = await pageFor(migrationDevice);
+  const guestBackup = { ...cloudBackup, logs: { "0-6": { saved: true } } };
+  await migrationPage.goto(origin);
+  await migrationPage.locator("#backupFile").setInputFiles({
+    name: "compatible.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(guestBackup))
+  });
+  await action(migrationPage, "confirm-pending").click();
+  await signIn(migrationPage, email, password);
+  await accountMenu(migrationPage);
+  await accountAction(migrationPage, "migrate").click();
+  await accountAction(migrationPage, "confirm-migration").click();
+  await migrationPage.getByText("Копия сохранена. Проверь состояние синхронизации.").waitFor();
+  await until(migrationPage, "#syncStatus", "synced");
+  const mergedLogs = await (await request(`${programPath}/results`, owner.idToken)).json();
+  assert.equal(mergedLogs.documents.length, 3);
+  await migrationDevice.close();
+
+  await accountMenu(first);
+  await accountAction(first, "sign-out").click();
+  await until(first, "#syncStatus", "local");
+  await closeAccount(first);
+  await trainingDay(first);
+  await until(first, "#sessionNotes", "Переносимая тренировка");
+
+  await signUp(first, otherEmail, password);
+  await postAuth("accounts:update", { oobCode: await oobCode(otherEmail, "VERIFY_EMAIL") });
+  await accountAction(first, "verify").click();
+  await until(first, "#syncStatus", "synced");
+  assert.equal(await first.locator('[data-action="navigate"][data-index="3"]').isDisabled(), true);
+  const other = await postAuth("accounts:signInWithPassword", { email: otherEmail, password, returnSecureToken: true });
+  assert.equal((await request(ownPath, other.idToken)).status, 403);
+  assert.equal((await request(`${programPath}/results`, other.idToken)).status, 403);
+  assert.equal((await request(`${programPath}/results/0-1`, other.idToken, testWrite)).status, 403);
+
+  await accountAction(first, "sign-out").click();
+  await until(first, "#syncStatus", "local");
+  await first.locator("#accountEmail").fill(email);
+  await accountAction(first, "reset-password").click();
+  await first.getByText(/Если аккаунт существует/).waitFor();
+  const newPassword = "SyntheticNew123";
+  await postAuth("accounts:resetPassword", { oobCode: await oobCode(email, "PASSWORD_RESET"), newPassword });
+  await first.locator("#accountPassword").fill("wrong-pass");
+  await first.getByRole("button", { name: "Войти", exact: true }).click();
+  await first.getByText("Проверь email и пароль.", { exact: true }).waitFor();
+  await signIn(first, email, newPassword);
+  await trainingDay(first, 1);
+  await until(first, "#sessionNotes", "Независимая запись");
+  await firstDevice.close();
+  await secondDevice.close();
+});
+
+test("Эмуляция Google-пользователя и отказ при некорректной облачной записи", { timeout: 45_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await pageFor(context);
+  await page.goto(origin);
+  await accountMenu(page);
+  await page.waitForFunction(() => !document.querySelector('[data-account="google"]').disabled);
+  const claims = { sub: `test-google-${Date.now()}`, email: `google-${Date.now()}@example.test`, email_verified: true };
+  const credentials = await page.evaluate(async claims => {
+    const { getAuth, GoogleAuthProvider, signInWithCredential } = await import("./firebase-sdk/firebase-auth.js");
+    const result = await signInWithCredential(getAuth(), GoogleAuthProvider.credential(JSON.stringify(claims)));
+    return { userId: result.user.uid, token: await result.user.getIdToken() };
+  }, claims);
+  await until(page, "#syncStatus", "synced");
+  await page.getByText(claims.email, { exact: true }).waitFor();
+  await closeAccount(page);
+  const archive = initialApplication();
+  archive.settings.startDate = "2026-03-02";
+  archive.settings.goals.pulls = 130;
+  archive.baseline = { pulls: 18, pushes: 42, squats: 80 };
+  const training = createTraining(() => archive);
+  for (let weekIndex = 0; weekIndex < 64; weekIndex++) {
+    archive.plans.push(training.generateWeek(weekIndex));
+    for (const dayIndex of [0, 2, 4]) archive.logs[`${weekIndex}-${dayIndex}`] = { saved: true };
+  }
+  await page.locator("#backupFile").setInputFiles({
+    name: "64weeks.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(archive))
+  });
+  await action(page, "confirm-pending").click();
+  await action(page, "edit-maxima").waitFor();
+  await until(page, "#syncStatus", "synced");
+
+  const documentEndpoint = `${firestoreOrigin}/v1/projects/${emulatorProject}/databases/(default)/documents/users/${credentials.userId}`;
+  const headers = { Authorization: `Bearer ${credentials.token}`, "Content-Type": "application/json" };
+  const manifestResponse = await fetch(`${documentEndpoint}/profile/current`, { headers });
+  const manifest = (await manifestResponse.json()).fields;
+  const programPath = `${documentEndpoint}/programs/${manifest.program.stringValue}`;
+  let pageToken;
+  let resultCount = 0;
+  do {
+    const parameters = new URLSearchParams({ pageSize: "100", ...(pageToken ? { pageToken } : {}) });
+    const response = await fetch(`${programPath}/results?${parameters}`, { headers });
+    assert.ok(response.ok);
+    const resultPage = await response.json();
+    resultCount += resultPage.documents.length;
+    pageToken = resultPage.nextPageToken;
+  } while (pageToken);
+  assert.equal(resultCount, 192);
+  const nextVersion = String(Number(manifest.revision.integerValue) + 1);
+  const corruption = await fetch(`${programPath}/profile/goals`, {
+    method: "PATCH", headers,
+    body: JSON.stringify({ fields: { version: { integerValue: nextVersion }, payload: { stringValue: '{"pulls":"invalid"}' } } })
+  });
+  assert.equal(corruption.status, 200);
+  manifest.revision.integerValue = nextVersion;
+  manifest.versions.mapValue.fields.profile.integerValue = nextVersion;
+  const publish = await fetch(`${documentEndpoint}/profile/current`, { method: "PATCH", headers, body: JSON.stringify({ fields: manifest }) });
+  assert.equal(publish.status, 200);
+  await until(page, "#syncStatus", "error");
+  await page.getByText(/18 \/ 130/).waitFor();
+  await context.close();
+});
