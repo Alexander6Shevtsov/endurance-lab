@@ -138,9 +138,18 @@ async function saveResult(page, note, amount = "13") {
   await page.locator("[data-task-actual]").first().fill(amount);
   await page.locator("#sessionExertion").selectOption("7");
   await page.locator("#sessionNotes").fill(note);
-  await action(page, "save-session").click();
-  await until(page, "#sessionNotes", note);
-  await page.getByText("✓ Результат записан").waitFor();
+  const draft = await page.locator("#sessionNotes").elementHandle();
+  try {
+    await action(page, "save-session").click();
+    // An already-saved session still displays the old badge while the IndexedDB write is pending.
+    await page.waitForFunction(({ draft, note }) => {
+      const field = document.getElementById("sessionNotes");
+      return field && field !== draft && field.value === note;
+    }, { draft, note });
+    await page.getByText("✓ Результат записан").waitFor();
+  } finally {
+    await draft.dispose();
+  }
 }
 
 async function signUp(page, email, password) {
