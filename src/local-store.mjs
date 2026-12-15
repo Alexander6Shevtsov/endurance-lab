@@ -4,13 +4,18 @@ import { initialApplication } from "./initial.mjs";
 const guestKey = "endurance_lab_personal_plan_v1";
 const databaseName = "endurance-lab-sync-v1";
 
-export function loadGuest() {
-  const serialized = localStorage.getItem(guestKey);
+export function loadGuest(serialized = guestBackupSource()) {
   return serialized ? validateBackup(JSON.parse(serialized)) : initialApplication();
 }
 
-export function saveGuest(application) {
-  localStorage.setItem(guestKey, JSON.stringify(application));
+export async function saveGuest(application, expected, isCurrent) {
+  const write = () => {
+    if (!isCurrent() || guestBackupSource() !== expected) throw new StoreChangedError();
+    const serialized = JSON.stringify(application);
+    localStorage.setItem(guestKey, serialized);
+    return serialized;
+  };
+  return navigator.locks ? navigator.locks.request(guestKey, write) : write();
 }
 
 export function guestBackupSource() {

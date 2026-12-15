@@ -489,3 +489,267 @@ test("Эмуляция Google-пользователя и отказ при не
   await page.getByText(/18 \/ 130/).waitFor();
   await context.close();
 });
+
+async function verifiedAccount(page, email, password) {
+  await signUp(page, email, password);
+  await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+  await accountAction(page, "verify").click();
+  await until(page, "#syncStatus", "synced");
+  await closeAccount(page);
+}
+
+function firestoreFetch(token, endpoint, method = "GET", data = undefined) {
+  const headers = { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+  const root = `${firestoreOrigin}/v1/projects/${emulatorProject}/databases/(default)/documents`;
+  return fetch(root + endpoint, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
+}
+
+test("Действующие правила проверяют get, list, query, create, update и delete на реальных путях", { timeout: 45_000 }, async () => {
+  const owner = await postAuth("accounts:signUp", { email: `owner-${crypto.randomUUID()}@example.test`, password: "SyntheticTest123", returnSecureToken: true });
+  const outsider = await postAuth("accounts:signUp", { email: `other-${crypto.randomUUID()}@example.test`, password: "SyntheticTest123", returnSecureToken: true });
+  const prefix = `/users/${owner.localId}`;
+  const programPath = `${prefix}/programs/test-program`;
+  const documents = [
+    `${prefix}/profile/current`, programPath, `${programPath}/profile/settings`, `${programPath}/plans/0`,
+    `${programPath}/results/0-1`, `${programPath}/exercises/0-1_test_exercise`, `${programPath}/maxima/1-pulls`
+  ];
+  const payload = (version = 1) => ({ fields: { version: { integerValue: String(version) }, payload: { stringValue: "{}" } } });
+  for (const endpoint of documents) {
+    for (const token of [null, outsider.idToken]) {
+      assert.equal((await firestoreFetch(token, endpoint, "PATCH", payload())).status, 403, endpoint);
+    }
+    assert.equal((await firestoreFetch(owner.idToken, endpoint, "PATCH", payload())).status, 200, endpoint);
+    for (const token of [null, outsider.idToken]) {
+      for (const [method, data] of [["GET"], ["PATCH", payload(2)], ["DELETE"]]) {
+        assert.equal((await firestoreFetch(token, endpoint, method, data)).status, 403, endpoint);
+      }
+    }
+    assert.equal((await firestoreFetch(owner.idToken, endpoint)).status, 200, endpoint);
+    assert.equal((await firestoreFetch(owner.idToken, endpoint, "PATCH", payload(2))).status, 200, endpoint);
+  }
+  for (const token of [owner.idToken, null, outsider.idToken]) {
+    const expected = token === owner.idToken ? 200 : 403;
+    assert.equal((await firestoreFetch(token, `${programPath}/results`)).status, expected);
+    const query = { structuredQuery: {
+      from: [{ collectionId: "results" }],
+      where: { fieldFilter: { field: { fieldPath: "version" }, op: "GREATER_THAN", value: { integerValue: "1" } } }
+    }};
+    const response = await firestoreFetch(token, `${programPath}:runQuery`, "POST", query);
+    assert.equal(response.status, expected);
+    if (expected === 200) assert.equal((await response.json()).filter(entry => entry.document).length, 1);
+  }
+  for (const token of [owner.idToken, null]) assert.equal((await firestoreFetch(token, "/users")).status, 403);
+  for (const endpoint of documents.reverse()) {
+    assert.equal((await firestoreFetch(owner.idToken, endpoint, "DELETE")).status, 200);
+    assert.equal((await firestoreFetch(owner.idToken, endpoint)).status, 404);
+  }
+});
+
+test("Холодный запуск при отказе Firebase CDN сохраняет локальный режим, записи и безопасный рендеринг", { timeout: 40_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  await context.route("**/firebase-sdk/**", route => route.abort());
+  const page = await pageFor(context);
+  await page.goto(origin);
+  await preparePlan(page);
+  await trainingDay(page);
+  const marker = '<b data-audit-marker="note">Заметка</b>';
+  await saveResult(page, marker);
+  assert.equal(await page.locator("[data-audit-marker]").count(), 0);
+  await page.reload();
+  await until(page, "#sessionNotes", marker);
+  await accountMenu(page);
+  await page.getByText(/Сервис входа недоступен/).waitFor();
+  assert.ok(await accountAction(page, "import").isEnabled());
+  await context.close();
+});
+
+test("Две вкладки локального режима не перезаписывают сохранение друг друга", { timeout: 40_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const first = await pageFor(context);
+  const second = await pageFor(context);
+  await first.goto(origin);
+  await preparePlan(first);
+  await trainingDay(first);
+  await second.goto(origin);
+  await second.locator("#sessionNotes").waitFor();
+  await saveResult(first, "Первая запись");
+  await second.locator("[data-task-check]").first().check();
+  await second.locator("#sessionExertion").selectOption("7");
+  await second.locator("#sessionNotes").fill("Несохранённая копия");
+  await action(second, "save-session").click();
+  await second.getByText(/Данные изменились в другой вкладке/).waitFor();
+  await second.reload();
+  await until(second, "#sessionNotes", "Первая запись");
+  await context.close();
+});
+
+test("Запоздалая пакетная запись не меняет опубликованное поколение; сброс и восстановление проходят между устройствами", { timeout: 65_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const secondContext = await browser.newContext({ serviceWorkers: "block" });
+  const first = await pageFor(context);
+  const second = await pageFor(secondContext);
+  const email = `staging-${crypto.randomUUID()}@example.test`;
+  const password = "SyntheticTest123";
+  await first.goto(origin);
+  await verifiedAccount(first, email, password);
+  await preparePlan(first);
+  await trainingDay(first);
+  await saveResult(first, "Результат активной программы");
+  await until(first, "#syncStatus", "synced");
+
+  const staleReplay = await first.evaluate(async () => {
+    const { getAuth } = await import("./firebase-sdk/firebase-auth.js");
+    const { getFirestore } = await import("./firebase-sdk/firebase-firestore.js");
+    const { createFirestoreAdapter } = await import("./src/firebase-client.mjs");
+    const auth = getAuth();
+    const adapter = createFirestoreAdapter(getFirestore(), auth.currentUser.uid, () => Boolean(auth.currentUser));
+    const head = await adapter.readHead();
+    const records = await adapter.read(head, null, {});
+    const resultKey = Object.keys(records).find(name => name.startsWith("results/"));
+    let rejected = false;
+    try {
+      await adapter.commit(null, head.program, { [resultKey]: { saved: true, notes: "Старая пакетная копия" } }, true, crypto.randomUUID(), () => true);
+    } catch (failure) {
+      rejected = failure instanceof Error;
+    }
+    return { rejected, actual: (await adapter.read(head, null, {}))[resultKey].notes };
+  });
+  assert.deepEqual(staleReplay, { rejected: true, actual: "Результат активной программы" });
+  const downloaded = first.waitForEvent("download");
+  await action(first, "export-backup").click();
+  const archive = await readFile(await (await downloaded).path());
+
+  await second.goto(origin);
+  await signIn(second, email, password);
+  await trainingDay(second);
+  await until(second, "#sessionNotes", "Результат активной программы");
+  await action(first, "reset-all").click();
+  await action(first, "confirm-pending").click();
+  await second.getByRole("heading", { name: /Больше повторений/ }).waitFor();
+  await first.locator("#backupFile").setInputFiles({ name: "restore.json", mimeType: "application/json", buffer: archive });
+  await action(first, "confirm-pending").click();
+  await second.locator(".day-chip").first().waitFor();
+  await trainingDay(second);
+  await until(second, "#sessionNotes", "Результат активной программы");
+  await context.close();
+  await secondContext.close();
+});
+
+test("Обрыв ответа Firestore и смена аккаунта во время записи изолируют обе учётные записи", { timeout: 75_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await pageFor(context);
+  const email = `midwrite-${crypto.randomUUID()}@example.test`;
+  const another = `another-${crypto.randomUUID()}@example.test`;
+  const password = "SyntheticTest123";
+  await page.goto(origin);
+  await verifiedAccount(page, email, password);
+  await preparePlan(page);
+  await until(page, "#syncStatus", "synced");
+  await trainingDay(page);
+
+  const observed = Promise.withResolvers();
+  const disconnect = Promise.withResolvers();
+  let intercepted = false;
+  await context.route(/\/databases\/[^/?]+(?:\/documents)?:commit(?:\?|$)/, async route => {
+    if (intercepted || route.request().method() !== "POST" || !route.request().postData()?.includes("/results/")) {
+      await route.continue();
+      return;
+    }
+    intercepted = true;
+    try {
+      const response = await route.fetch();
+      observed.resolve(response.status());
+      await disconnect.promise;
+      await route.abort("connectionreset").catch(() => {});
+    } catch (failure) {
+      observed.reject(failure);
+      await route.abort().catch(() => {});
+    }
+  });
+
+  await saveResult(page, "Результат при обрыве ответа");
+  assert.equal(await Promise.race([observed.promise, page.waitForTimeout(8000).then(() => assert.fail("Транзакция Firestore не перехвачена"))]), 200);
+  await accountMenu(page);
+  await accountAction(page, "sign-out").click();
+  await until(page, "#syncStatus", "local");
+  disconnect.resolve();
+  await closeAccount(page);
+  await verifiedAccount(page, another, password);
+  assert.ok(await page.locator('[data-action="navigate"][data-index="3"]').isDisabled());
+  await page.reload();
+  await until(page, "#syncStatus", "synced");
+  assert.ok(await page.locator('[data-action="navigate"][data-index="3"]').isDisabled());
+  await accountMenu(page);
+  await accountAction(page, "sign-out").click();
+  await until(page, "#syncStatus", "local");
+  await signIn(page, email, password);
+  await trainingDay(page);
+  await until(page, "#sessionNotes", "Результат при обрыве ответа");
+  const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+  const head = await (await firestoreFetch(owner.idToken, `/users/${owner.localId}/profile/current`)).json();
+  const results = await (await firestoreFetch(owner.idToken, `/users/${owner.localId}/programs/${head.fields.program.stringValue}/results`)).json();
+  assert.equal(results.documents.length, 1);
+
+  const interrupted = Promise.withResolvers();
+  await context.route(/\/databases\/[^/?]+(?:\/documents)?:commit(?:\?|$)/, async route => {
+    if (route.request().method() !== "POST" || !route.request().postData()?.includes("Обрыв до применения")) {
+      await route.fallback();
+      return;
+    }
+    await context.setOffline(true);
+    await route.abort("connectionreset").catch(() => {});
+    interrupted.resolve();
+  });
+  await saveResult(page, "Обрыв до применения", "25");
+  await Promise.race([interrupted.promise, page.waitForTimeout(8000).then(() => assert.fail("Исходящая запись не перехвачена"))]);
+  await until(page, "#syncStatus", "offline");
+  const unchanged = await (await firestoreFetch(owner.idToken, `/users/${owner.localId}/profile/current`)).json();
+  assert.equal(unchanged.fields.revision.integerValue, head.fields.revision.integerValue);
+  await context.unroute(/\/databases\/[^/?]+(?:\/documents)?:commit(?:\?|$)/);
+  await context.setOffline(false);
+  await page.reload();
+  await until(page, "#syncStatus", "synced");
+  await trainingDay(page);
+  await until(page, "#sessionNotes", "Обрыв до применения");
+  const recovered = await (await firestoreFetch(owner.idToken, `/users/${owner.localId}/profile/current`)).json();
+  assert.equal(Number(recovered.fields.revision.integerValue), Number(head.fields.revision.integerValue) + 1);
+  await context.close();
+});
+
+test("Привязка Google в Auth Emulator сохраняет UID и отклоняет уже занятый способ входа", { timeout: 50_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await pageFor(context);
+  const email = `linking-${crypto.randomUUID()}@example.test`;
+  const password = "SyntheticTest123";
+  await page.goto(origin);
+  await signUp(page, email, password);
+  assert.equal(await accountAction(page, "link-google").count(), 0);
+  await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+  await accountAction(page, "verify").click();
+  await until(page, "#syncStatus", "synced");
+  await accountAction(page, "link-google").waitFor();
+
+  const existing = { sub: crypto.randomUUID(), email: `occupied-${crypto.randomUUID()}@example.test`, email_verified: true };
+  await postAuth("accounts:signInWithIdp", {
+    requestUri: origin, returnSecureToken: true,
+    postBody: new URLSearchParams({ providerId: "google.com", id_token: JSON.stringify(existing) }).toString()
+  });
+  const linked = await page.evaluate(async ({ email, existing }) => {
+    const { getAuth, GoogleAuthProvider, linkWithCredential, signInWithCredential, signOut } = await import("./firebase-sdk/firebase-auth.js");
+    const auth = getAuth();
+    const owner = auth.currentUser.uid;
+    let collision;
+    try {
+      await linkWithCredential(auth.currentUser, GoogleAuthProvider.credential(JSON.stringify(existing)));
+    } catch (failure) {
+      collision = failure.code;
+    }
+    const credential = GoogleAuthProvider.credential(JSON.stringify({ sub: crypto.randomUUID(), email, email_verified: true }));
+    const connection = await linkWithCredential(auth.currentUser, credential);
+    await signOut(auth);
+    const login = await signInWithCredential(auth, credential);
+    return { collision, sameUser: owner === connection.user.uid && owner === login.user.uid };
+  }, { email, existing });
+  assert.deepEqual(linked, { collision: "auth/credential-already-in-use", sameUser: true });
+  await context.close();
+});

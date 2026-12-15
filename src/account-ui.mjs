@@ -2,7 +2,7 @@ import { canonicalJSON, exportRecords } from "./app-data.mjs";
 import { initialApplication } from "./initial.mjs";
 import { loadGuest, openAccountStore } from "./local-store.mjs";
 import { escapeHTML } from "./shared.mjs";
-import { CloudChangedError, startSync } from "./sync.mjs";
+import { CloudChangedError, CloudDataError, startSync } from "./sync.mjs";
 
 const statusNames = {
   local: "Локально",
@@ -25,6 +25,9 @@ const errorMessages = {
   "auth/popup-closed-by-user": "Окно входа было закрыто.",
   "auth/cancelled-popup-request": "Предыдущая попытка входа завершилась.",
   "auth/account-exists-with-different-credential": "Для этого email уже настроен другой способ входа. Войди с ним.",
+  "auth/credential-already-in-use": "Этот аккаунт Google уже связан с другим аккаунтом Endurance Lab.",
+  "auth/provider-already-linked": "Google уже связан с этим аккаунтом.",
+  "auth/requires-recent-login": "Войди заново и повтори привязку Google.",
   "auth/too-many-requests": "Слишком много попыток. Попробуй позже.",
   "auth/network-request-failed": "Проверь интернет-соединение и повтори попытку.",
   "auth/operation-not-allowed": "Этот способ входа недоступен.",
@@ -36,6 +39,7 @@ const errorMessages = {
 
 function describeError(failure) {
   if (failure instanceof CloudChangedError) return "Облачные данные изменились. Проверь актуальную версию и повтори действие.";
+  if (failure instanceof CloudDataError) return "Не удалось проверить облачные данные. Локальная копия сохранена.";
   if (failure === "tab") return "Данные этого аккаунта изменились в другой вкладке. Загрузи свежую копию.";
   return errorMessages[failure?.code] ?? "Действие не завершилось. Проверь подключение и повтори попытку.";
 }
@@ -206,6 +210,8 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
     } else {
       const cloudConflict = session?.conflictBackup();
       const whole = syncStatus.type === "conflict" && syncStatus.whole;
+      const linkGoogle = user.emailVerified && user.providerData.some(provider => provider.providerId === "password") &&
+        !user.providerData.some(provider => provider.providerId === "google.com");
       content = `<p class="account-email"><strong>${escapeHTML(user.email ?? "Аккаунт Firebase")}</strong></p>
         <p>${statusNames[syncStatus.type]}${syncStatus.type === "offline" ? ". Изменения сохранены в этом браузере и отправятся при подключении." : ""}</p>
         ${user.emailVerified ? "" : '<p>Открой ссылку из письма и проверь подтверждение. До этого изменения сохраняются на устройстве.</p>'}
@@ -223,6 +229,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
           ${user.emailVerified ? "" : button("verify", "Проверить подтверждение") + button("resend", "Отправить письмо ещё раз")}
           ${migrationNotice && syncStatus.type === "synced" && !migrationChoice ? button("migrate", "Скопировать локальный прогресс") : ""}
           ${syncStatus.type === "error" ? button("retry", "Повторить") : ""}
+          ${linkGoogle ? button("link-google", "Привязать Google") : ""}
           ${session ? button("import", "Импорт JSON") : ""}
           ${signOutDraft ? button("discard-and-sign-out", "Выйти без сохранения") : button("sign-out", "Выйти")}
         </div>`;
@@ -317,6 +324,10 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
       });
     }
     if (action === "google") runAccountAction(() => firebase.googleSignIn());
+    if (action === "link-google") runAccountAction(async () => {
+      const credentials = await firebase.linkGoogle(user);
+      if (credentials.user.uid === user?.uid) setMessage("Google связан с этим аккаунтом.");
+    });
     if (action === "sign-out") {
       if (canReplace()) runAccountAction(() => firebase.signOut());
       else {
@@ -376,7 +387,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
   });
   window.addEventListener("focus", () => {
     const person = user;
-    if (!person || person.emailVerified || !navigator.onLine || busy) return;
+    if (!person || session?.status().type !== "verify" || !navigator.onLine || busy) return;
     void firebase.refreshUser(person).then(checked => {
       if (checked.uid === user?.uid) {
         session?.setEnabled(checked.emailVerified);

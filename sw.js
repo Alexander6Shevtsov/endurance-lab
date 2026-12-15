@@ -1,5 +1,6 @@
 const cachePrefix = `endurance-lab-${self.registration.scope}-`;
-const cacheName = `${cachePrefix}1`;
+// Bump with each deployment that changes the local shell.
+const cacheName = `${cachePrefix}2`;
 const localAssets = [
   "./index.html", "./src/app.mjs", "./src/account-ui.mjs", "./src/app-data.mjs",
   "./src/firebase-client.mjs", "./src/firebase-config.mjs", "./src/initial.mjs",
@@ -36,8 +37,8 @@ self.addEventListener("fetch", event => {
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
     const cached = await cache.match(isHome ? localAssets[0] : request);
-    // Versioned SDK URLs are immutable. Navigation and app code prefer the current deployment.
-    if (isFirebase && cached) return cached;
+    // Serve the complete installed shell together, including during an update.
+    if (cached) return cached;
     try {
       const response = await fetch(request);
       if (response.ok) {

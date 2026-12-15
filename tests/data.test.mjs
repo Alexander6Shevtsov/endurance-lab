@@ -73,3 +73,18 @@ test("Удалённый результат не восстанавливает�
   assert.deepEqual(merged.conflicts, []);
   assert.deepEqual(Object.keys(fromRecords(merged.merged).logs).sort(), ["0-2", "0-3"]);
 });
+
+test("Импорт отклоняет несовместимые идентификаторы заданий и слишком крупный документ недели", () => {
+  const unknownTask = program();
+  unknownTask.logs["0-1"] = { saved: true, checks: { unexpected_task: true }, actual: { unexpected_task: 10 } };
+  assert.throws(() => validateBackup(unknownTask));
+
+  const oversizedWeek = program();
+  const task = oversizedWeek.plans[0].days.flatMap(dayInfo => dayInfo.tasks)[0];
+  for (const dayInfo of oversizedWeek.plans[0].days.filter(item => item.kind === "training")) {
+    dayInfo.tasks = Array.from({ length: 30 }, (unusedSlot, taskIndex) => ({
+      ...task, taskId: `test_task_${taskIndex}`, description: "Д".repeat(2400)
+    }));
+  }
+  assert.throws(() => validateBackup(oversizedWeek));
+});

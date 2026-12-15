@@ -6,6 +6,7 @@ const retryMaximum = 60000;
 const transactionPayloadLimit = 4_000_000;
 
 export class CloudChangedError extends Error {}
+export class CloudDataError extends Error {}
 
 function headRevision(head) {
   return head?.revision ?? 0;
@@ -16,7 +17,7 @@ function hasChanges(changes) {
 }
 
 function needsWrite(state) {
-  return state.program !== (state.head?.program ?? null) || hasChanges(difference(state.base, state.working));
+  return Boolean(state.submission) || state.program !== (state.head?.program ?? null) || hasChanges(difference(state.base, state.working));
 }
 
 function planStructure(plan) {
@@ -41,6 +42,8 @@ function findMerge(base, local, remote) {
     crossRecordConflict(base, result.remoteChanges, result.localChanges);
   try {
     fromRecords(result.merged);
+    const independent = Object.fromEntries(Object.entries(result.localChanges).filter(([name]) => !result.conflicts.includes(name)));
+    fromRecords(applyChanges(remote, independent));
   } catch {
     whole = true;
   }
@@ -63,6 +66,7 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
   let active = true;
   let enabled = false;
   let running = false;
+  let requested = false;
   let unsubscribe;
   let timer;
   let connectionTimer;
@@ -74,7 +78,9 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
   let incoming;
   let conflict;
   let error;
+  let invalidRevision = null;
   let blocked = false;
+  let writePaused = false;
 
   function status() {
     if (error) return { type: "error", error };
@@ -115,7 +121,11 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
 
   function schedule(delay = 0) {
     clearTimeout(timer);
-    if (active && enabled && !blocked) timer = setTimeout(flush, delay);
+    if (active && enabled && !blocked) timer = setTimeout(() => {
+      timer = undefined;
+      if (running) requested = true;
+      else void flush();
+    }, delay);
   }
 
   function acceptHead(head, connected) {
@@ -127,10 +137,13 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
       seenHead = true;
       if (headRevision(head) >= headRevision(latestHead)) latestHead = head;
       retryDelay = retryMinimum;
-      error = undefined;
+      if (!writePaused && (invalidRevision === null || headRevision(head) > invalidRevision)) {
+        error = undefined;
+        invalidRevision = null;
+      }
     }
     publish();
-    if (connected) schedule();
+    if (connected && !writePaused && invalidRevision === null) schedule();
   }
 
   function startListener() {
@@ -143,24 +156,35 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
       }
     }, 8000);
     unsubscribe = remote.watch(acceptHead, failure => {
+      online = false;
       error = failure;
       publish();
-      schedule(retryDelay);
+      if (failure instanceof CloudDataError) {
+        error = failure;
+        if (headRevision(latestHead) > headRevision(observed)) schedule();
+        else invalidRevision = headRevision(observed);
+        return;
+      }
+      if (failure?.code === "unavailable") schedule(retryDelay);
     });
   }
 
   function requestChanges() {
-    if (active && enabled && !blocked && !running && navigator.onLine) schedule();
+    if (active && enabled && !blocked && navigator.onLine && !error) schedule();
   }
 
   async function refresh(head) {
     const revision = headRevision(head);
-    if (revision < headRevision(state.head)) throw new Error("Версия облачных данных уменьшилась");
+    if (revision < headRevision(state.head)) throw new CloudDataError("Версия облачных данных уменьшилась");
     if (revision === headRevision(state.head) && !state.migration) return true;
     if (!canPull()) return false;
     if (!incoming || headRevision(incoming.head) !== revision) {
       const records = await remote.read(head, state.head, state.base);
-      fromRecords(records);
+      try {
+        fromRecords(records);
+      } catch (failure) {
+        throw new CloudDataError("Некорректные связи в облачной программе", { cause: failure });
+      }
       incoming = { head, records };
     }
     if (!canPull() || !active) return false;
@@ -169,27 +193,34 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     try {
       await update(current => {
         if (!canPull()) return current;
-        const differentProgram = (head?.program ?? null) !== (current.head?.program ?? null);
-        const identicalProgram = differentProgram && !hasChanges(difference(current.working, incoming.records));
-        if (identicalProgram) {
-          changed = true;
-          conflict = undefined;
-          return { ...current, head, base: incoming.records, program: head?.program ?? null, migration: null };
-        }
-        const localReplacement = current.program !== (current.head?.program ?? null);
-        if (current.migration || (needsWrite(current) && (differentProgram || localReplacement))) {
+        const submitted = current.submission;
+        const acknowledged = submitted && head?.receipts?.includes(submitted.operation) ? submitted : null;
+        const base = acknowledged?.working ?? current.base;
+        const previousProgram = acknowledged?.program ?? current.head?.program ?? null;
+        const differentProgram = (head?.program ?? null) !== previousProgram;
+        const localReplacement = current.program !== (acknowledged ? acknowledged.source : previousProgram);
+        const localChanges = hasChanges(difference(base, current.working));
+        const remoteChanges = hasChanges(difference(base, incoming.records));
+        const updated = { ...current, head, base: incoming.records, submission: null };
+        if (current.migration || (localChanges && differentProgram) || (localReplacement && remoteChanges)) {
+          // A lost response with identical content can be acknowledged even if the bounded receipt history expired.
+          if (!current.migration && !hasChanges(difference(current.working, incoming.records))) {
+            changed = true;
+            conflict = undefined;
+            return { ...updated, program: head?.program ?? null };
+          }
           conflict = { whole: true, conflicts: [] };
           return current;
         }
-        const merge = findMerge(current.base, current.working, incoming.records);
+        const merge = findMerge(base, current.working, incoming.records);
         if (merge.whole || merge.conflicts.length) {
-          conflict = merge;
+          conflict = { ...merge, base };
           return current;
         }
         conflict = undefined;
         changed = true;
         const view = !Object.keys(current.working).length && merge.merged["plans/0"] ? null : current.view;
-        return { ...current, head, base: incoming.records, working: merge.merged, program: head?.program ?? null, view };
+        return { ...updated, working: merge.merged, program: localReplacement ? current.program : head?.program ?? null, view };
       });
       if (changed) publish(true);
     } finally {
@@ -199,30 +230,39 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
   }
 
   async function flush() {
-    if (!active || !enabled || blocked || running || !navigator.onLine) return;
+    if (!active || !enabled || blocked || writePaused || invalidRevision !== null || running || !navigator.onLine) return;
     if (!seenHead || !online) {
-      if (error) startListener();
+      if (seenHead || error?.code === "unavailable") startListener();
       return;
     }
     if (headRevision(latestHead) === headRevision(state.head) && !state.migration && !needsWrite(state)) return;
     running = true;
+    const observed = latestHead;
     try {
       publish();
-      if (!(await refresh(latestHead)) || conflict || !active || !enabled) return;
+      if (!(await refresh(observed)) || conflict || !active || !enabled) return;
+      if (error instanceof CloudDataError) error = undefined;
       const snapshot = state;
-      const changes = difference(snapshot.base, snapshot.working);
-      const replace = snapshot.program !== (snapshot.head?.program ?? null) || Object.keys(changes).length > 100 ||
-        new TextEncoder().encode(JSON.stringify(changes)).length > transactionPayloadLimit;
-      if (!replace && !hasChanges(changes)) return;
-      const intent = replace && snapshot.program === snapshot.head?.program ? crypto.randomUUID() : snapshot.program;
-      const program = replace ? await stagedProgram(intent, snapshot.working) : snapshot.program;
-      if (!active || !enabled) return;
-      const committed = await remote.commit(snapshot.head, program, replace ? snapshot.working : changes, replace);
+      let submitted = snapshot.submission;
+      if (!submitted) {
+        const changes = difference(snapshot.base, snapshot.working);
+        const replace = snapshot.program !== (snapshot.head?.program ?? null) || Object.keys(changes).length > 100 ||
+          new TextEncoder().encode(JSON.stringify(changes)).length > transactionPayloadLimit;
+        if (!replace && !hasChanges(changes)) return;
+        const operation = crypto.randomUUID();
+        const program = replace ? await stagedProgram(operation, snapshot.working) : snapshot.program;
+        submitted = { operation, program, source: snapshot.program, working: snapshot.working, replace };
+        await update(current => ({ ...current, submission: submitted }));
+      }
+      const isCurrent = () => active && enabled;
+      if (!isCurrent()) return;
+      const records = submitted.replace ? submitted.working : difference(snapshot.base, submitted.working);
+      const committed = await remote.commit(snapshot.head, submitted.program, records, submitted.replace, submitted.operation, isCurrent);
       if (!active) return;
       await update(current => ({
         ...current,
-        head: committed, base: snapshot.working,
-        program: current.program === snapshot.program ? program : current.program
+        head: committed, base: submitted.working, submission: null,
+        program: current.program === submitted.source ? submitted.program : current.program
       }));
       if (headRevision(latestHead) < headRevision(committed)) latestHead = committed;
       error = undefined;
@@ -231,10 +271,16 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     } catch (failure) {
       if (!active || blocked) return;
       if (failure instanceof CloudChangedError) {
-        if (headRevision(latestHead) <= headRevision(state.head)) {
+        if (!enabled) return;
+        if (headRevision(latestHead) <= headRevision(observed)) {
           try {
             const head = await remote.readHead();
             if (headRevision(head) >= headRevision(latestHead)) latestHead = head;
+            if (headRevision(latestHead) <= headRevision(observed)) {
+              error = new CloudDataError("Облачные записи опережают манифест");
+              invalidRevision = headRevision(observed);
+              return;
+            }
           } catch (readError) {
             error = readError;
             if (readError?.code === "unavailable") online = false;
@@ -248,13 +294,17 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
       } else {
         error = failure;
       }
-      // The listener reconnects automatically. Retry other recoverable failures without a tight loop.
-      if (online && failure?.code !== "permission-denied") {
+      writePaused = ["permission-denied", "resource-exhausted"].includes(failure?.code);
+      if (!writePaused) {
         schedule(retryDelay);
         retryDelay = Math.min(retryMaximum, retryDelay * 2);
       }
     } finally {
       running = false;
+      if (requested) {
+        requested = false;
+        if (!timer && !error) schedule();
+      }
       publish();
     }
   }
@@ -265,7 +315,7 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     await update(current => {
       const view = viewOf(application);
       if (replace) return { ...current, view, working: clear ? {} : next, program: crypto.randomUUID(), migration: null };
-      if (!hasChanges(changes)) return { ...current, view };
+      if (!hasChanges(changes)) return canonicalJSON(view) === canonicalJSON(current.view) ? current : { ...current, view };
       const working = Object.keys(current.working).length ? applyChanges(current.working, changes) : next;
       fromRecords(working, view);
       return { ...current, view, working, program: current.program ?? crypto.randomUUID() };
@@ -276,15 +326,22 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
   }
 
   async function migrate(guest, expectedRevision, guestHash) {
-    const records = exportRecords(guest);
+    const source = exportRecords(guest);
+    const deleted = new Set(await remote.deletedRecords(state.head));
     await update(current => {
       if (!enabled || !seenHead || !online || needsWrite(current) || headRevision(current.head) !== expectedRevision ||
           headRevision(latestHead) !== expectedRevision) throw new CloudChangedError();
-      const merge = findMerge({}, records, current.working);
+      const previousGuest = current.guestSnapshot ?? {};
+      const additions = Object.fromEntries(Object.entries(difference(previousGuest, source)).filter(([name, value]) => {
+        return value !== null && (!deleted.has(name) || Object.hasOwn(previousGuest, name));
+      }));
+      const records = applyChanges(previousGuest, additions);
+      const merge = findMerge(previousGuest, records, current.working);
+      const migrated = { ...current, guestSnapshot: source, migratedGuest: guestHash };
       if (merge.whole || merge.conflicts.length) {
-        return { ...current, working: records, program: crypto.randomUUID(), view: viewOf(guest), migration: true, migratedGuest: guestHash };
+        return { ...migrated, working: source, program: crypto.randomUUID(), view: viewOf(guest), migration: true };
       }
-      return { ...current, working: merge.merged, program: current.program ?? crypto.randomUUID(), view: viewOf(guest), migratedGuest: guestHash };
+      return { ...migrated, working: merge.merged, program: current.program ?? crypto.randomUUID(), view: viewOf(guest) };
     });
     publish(true);
     requestChanges();
@@ -301,13 +358,15 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
         return {
           ...current, head, base: records, working: useLocal ? current.working : records,
           program: useLocal ? crypto.randomUUID() : head?.program ?? null,
-          view: useLocal ? current.view : null, migration: null
+          view: useLocal ? current.view : null, migration: null, submission: null
         };
       }
-      const merge = findMerge(current.base, current.working, records);
+      const merge = findMerge(resolution.base, current.working, records);
       if (merge.whole || merge.conflicts.some(name => !resolution.conflicts.includes(name))) throw new CloudChangedError();
       const changes = Object.fromEntries(Object.entries(merge.localChanges).filter(([name]) => useLocal || !resolution.conflicts.includes(name)));
-      return { ...current, head, base: records, working: applyChanges(records, changes), program: head?.program ?? null };
+      const working = applyChanges(records, changes);
+      fromRecords(working);
+      return { ...current, head, base: records, working, program: head?.program ?? null, submission: null };
     });
     conflict = undefined;
     incoming = undefined;
@@ -335,6 +394,8 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     conflictBackup: () => incoming && conflict ? { application: fromRecords(incoming.records), revision: headRevision(incoming.head) } : null,
     retry() {
       if (blocked) return false;
+      writePaused = false;
+      invalidRevision = null;
       error = undefined;
       if (enabled) startListener();
       requestChanges();

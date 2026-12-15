@@ -2,7 +2,7 @@ import { addDays, bandOptions, clamp, dateFromISO, daysInfo, escapeHTML, exercis
 import { createTraining } from "./training.mjs";
 import { initialApplication } from "./initial.mjs";
 import { backupLimit, validateBackup } from "./app-data.mjs";
-import { guestBackupSource, loadGuest, saveGuest } from "./local-store.mjs";
+import { guestBackupSource, loadGuest, saveGuest, StoreChangedError } from "./local-store.mjs";
 import { startAccountUI } from "./account-ui.mjs";
 const stepLabels = ["Рекомендации","Цель","Максимумы","Мой план"];
 const mainContent = document.getElementById("mainContent");
@@ -23,6 +23,8 @@ let scopeLocked = false;
 let actionInProgress = false;
 let draftIsDirty = false;
 let guestReadFailed = false;
+let guestSnapshot = null;
+let importRequest = 0;
 const {
   bandSelection, bandName, selectedCrossfitDays, currentMaxima, maximumHistory, generateWeek,
   getWeekLog, summaryForWeek, estimateNextAdjustment, weekTypeLabel
@@ -51,7 +53,8 @@ function selectScope(session, locked = false) {
     return;
   }
   try {
-    const guest = loadGuest();
+    guestSnapshot = guestBackupSource();
+    const guest = loadGuest(guestSnapshot);
     guestReadFailed = false;
     adopt(guest);
   } catch {
@@ -68,7 +71,9 @@ async function persistApplication(options = {}) {
     if (syncSession) await syncSession.save(candidate, savedApplication, options);
     else {
       if (guestReadFailed && !options.replace) throw new Error("Сохранение недоступно");
-      saveGuest(candidate);
+      const serialized = await saveGuest(candidate, guestSnapshot, () => scope === scopeVersion);
+      if (scope !== scopeVersion) return false;
+      guestSnapshot = serialized;
       guestReadFailed = false;
     }
     if (scope !== scopeVersion) return false;
@@ -79,7 +84,9 @@ async function persistApplication(options = {}) {
     if (scope !== scopeVersion) return false;
     application = structuredClone(savedApplication);
     console.error("Ошибка сохранения данных", failure);
-    showToast("Не удалось сохранить изменения. Проверь доступ к хранилищу и повтори попытку.");
+    showToast(failure instanceof StoreChangedError
+      ? "Данные изменились в другой вкладке. Скопируй несохранённый ввод и обнови страницу."
+      : "Не удалось сохранить изменения. Проверь данные и доступ к хранилищу.");
     return false;
   }
 }
@@ -156,7 +163,7 @@ async function runConfirmedAction(){
   catch(error){console.error("Ошибка подтверждённого действия",error);showToast("Действие не выполнено. Попробуй ещё раз или восстанови страницу из резервной копии.");}
 }
 async function setStep(nextStep){
-  if(nextStep===3&&!application.plans.length)return;
+  if (nextStep === application.step || (nextStep === 3 && !application.plans.length)) return;
   application.step=nextStep;
   if (!await persistApplication()) return;
   renderApplication();
@@ -636,7 +643,7 @@ async function saveUpdatedMaxima(){
   showToast(`Максимумы сохранены: ${values.pulls} / ${values.pushes} / ${values.squats}. Следующая неделя учтёт изменения.`);
 }
 function downloadJSON(applicationData, label = "progress") {
-  const content = typeof applicationData === "string" ? applicationData : JSON.stringify(applicationData, null, 2);
+  const content = typeof applicationData === "string" ? applicationData : JSON.stringify(applicationData);
   const blob = new Blob([content], {type:"application/json;charset=utf-8"});
   const objectURL = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -653,20 +660,22 @@ function exportBackup() {
 }
 async function importBackup(file) {
   if (!file || scopeLocked) return;
+  const request = ++importRequest;
   if (file.size > backupLimit) {
-    showToast("Файл слишком большой (максимум 2 МБ).");
+    showToast("Файл слишком большой (максимум 8 МБ).");
     return;
   }
   const scope = scopeVersion;
   try {
     const parsed = validateBackup(JSON.parse(await file.text()));
-    if (scope !== scopeVersion) return;
+    if (scope !== scopeVersion || request !== importRequest) return;
     requestConfirmation({
       title:"Восстановить резервную копию?",
-      message:"Текущая программа и её записи будут заменены содержимым выбранного файла.",
+      message:`Текущая программа и её записи будут заменены содержимым файла «${file.name}».`,
       confirmLabel:"Восстановить данные",
       danger:true,
       onConfirm: async () => {
+        if (scope !== scopeVersion || request !== importRequest) return;
         application = parsed;
         application.step = application.plans.length ? 3 : 0;
         if (!await persistApplication({replace:true})) return;
@@ -675,7 +684,7 @@ async function importBackup(file) {
       }
     });
   } catch {
-    if (scope === scopeVersion) showToast("Не удалось прочитать резервную копию. Проверь формат файла.");
+    if (scope === scopeVersion && request === importRequest) showToast("Не удалось прочитать резервную копию. Проверь формат файла.");
   }
 }
 async function handleAction(button){
@@ -697,7 +706,12 @@ async function handleAction(button){
     await storeBaseline(document.getElementById("baselineForm"));
     return;
   }
-  if(action==="select-day"){application.selectedDay=index;if (await persistApplication()) renderApplication();return;}
+  if(action==="select-day"){
+    if (index === application.selectedDay) return;
+    application.selectedDay=index;
+    if (await persistApplication()) renderApplication();
+    return;
+  }
   if(action==="previous-week"){application.viewWeek=Math.max(0,application.viewWeek-1);application.selectedDay=weekdayIndex(application.plans[application.viewWeek].startDate);if (await persistApplication()) renderApplication();return;}
   if(action==="next-view-week"){application.viewWeek=Math.min(application.plans.length-1,application.viewWeek+1);application.selectedDay=weekdayIndex(application.plans[application.viewWeek].startDate);if (await persistApplication()) renderApplication();return;}
   if(action==="save-session"){return saveTrainingSession();}

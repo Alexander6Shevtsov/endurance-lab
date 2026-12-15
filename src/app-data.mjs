@@ -2,7 +2,20 @@ import { initialApplication } from "./initial.mjs";
 import { addDays, daysInfo, exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
 
 export const collections = ["profile", "plans", "results", "exercises", "maxima"];
-export const backupLimit = 2_000_000;
+export const backupLimit = 8_000_000;
+const recordPayloadLimit = 192_000;
+const encoder = new TextEncoder();
+
+export function recordPayload(value) {
+  const payload = JSON.stringify(value);
+  if (encoder.encode(payload).length > recordPayloadLimit) invalid();
+  return payload;
+}
+
+export function parseRecordPayload(payload) {
+  if (typeof payload !== "string" || encoder.encode(payload).length > recordPayloadLimit) invalid();
+  return JSON.parse(payload);
+}
 const dayKeyPattern = /^(0|[1-9][0-9]?)-([0-6])$/;
 const safeId = /^[a-zA-Z0-9_-]{1,100}$/;
 const bands = ["off", "light", "mediumLight", "mediumHeavy", "heavy", "medium", "extra"];
@@ -266,7 +279,16 @@ function validateRelationships(application) {
   for (let index = 0; index < weeks; index++) {
     if (!application.plans[index] || application.plans[index].startDate !== addDays(application.settings.startDate, index * 7)) invalid();
   }
-  for (const name of [...Object.keys(application.logs), ...Object.keys(application.customSessions)]) checkedDayKey(name, weeks);
+  for (const [name, entry] of Object.entries(application.logs)) {
+    checkedDayKey(name, weeks);
+    const [weekIndex, dayIndex] = name.split("-").map(Number);
+    const dayInfo = application.plans[weekIndex].days.find(item => item.index === dayIndex);
+    const taskIds = new Set(dayInfo.tasks.map(item => item.taskId));
+    for (const values of [entry.checks, entry.actual, entry.taskExertions]) {
+      if (values && !Object.keys(values).every(taskId => taskIds.has(taskId))) invalid();
+    }
+  }
+  for (const name of Object.keys(application.customSessions)) checkedDayKey(name, weeks);
   if (application.manualMaxima.some(entry => entry.week > weeks)) invalid();
 }
 
@@ -292,8 +314,10 @@ export function validateBackup(source) {
     selectedDay: integer(source.selectedDay ?? 1, 0, 6)
   };
   if (new Set(application.manualMaxima.map(entry => `${entry.week}-${entry.key}`)).size !== application.manualMaxima.length) invalid();
-  validateRelationships(application);
-  return fromRecords(exportRecords(application), viewOf(application));
+  for (const week of application.plans) recordPayload(week);
+  const normalized = fromRecords(exportRecords(application), viewOf(application));
+  if (encoder.encode(JSON.stringify(normalized)).length > backupLimit) invalid();
+  return normalized;
 }
 
 function comparable(value) {
