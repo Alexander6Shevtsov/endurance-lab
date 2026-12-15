@@ -505,8 +505,17 @@ function firestoreFetch(token, endpoint, method = "GET", data = undefined) {
 }
 
 test("Действующие правила проверяют get, list, query, create, update и delete на реальных путях", { timeout: 45_000 }, async () => {
-  const owner = await postAuth("accounts:signUp", { email: `owner-${crypto.randomUUID()}@example.test`, password: "SyntheticTest123", returnSecureToken: true });
-  const outsider = await postAuth("accounts:signUp", { email: `other-${crypto.randomUUID()}@example.test`, password: "SyntheticTest123", returnSecureToken: true });
+  const password = "SyntheticTest123";
+  async function passwordIdentity(label) {
+    const email = `${label}-${crypto.randomUUID()}@example.test`;
+    const initial = await postAuth("accounts:signUp", { email, password, returnSecureToken: true });
+    await postAuth("accounts:sendOobCode", { requestType: "VERIFY_EMAIL", idToken: initial.idToken });
+    await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+    const verified = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+    return { ...verified, staleToken: initial.idToken };
+  }
+  const owner = await passwordIdentity("owner");
+  const outsider = await passwordIdentity("other");
   const prefix = `/users/${owner.localId}`;
   const programPath = `${prefix}/programs/test-program`;
   const documents = [
@@ -515,11 +524,11 @@ test("Действующие правила проверяют get, list, query,
   ];
   const payload = (version = 1) => ({ fields: { version: { integerValue: String(version) }, payload: { stringValue: "{}" } } });
   for (const endpoint of documents) {
-    for (const token of [null, outsider.idToken]) {
+    for (const token of [null, owner.staleToken, outsider.idToken]) {
       assert.equal((await firestoreFetch(token, endpoint, "PATCH", payload())).status, 403, endpoint);
     }
     assert.equal((await firestoreFetch(owner.idToken, endpoint, "PATCH", payload())).status, 200, endpoint);
-    for (const token of [null, outsider.idToken]) {
+    for (const token of [null, owner.staleToken, outsider.idToken]) {
       for (const [method, data] of [["GET"], ["PATCH", payload(2)], ["DELETE"]]) {
         assert.equal((await firestoreFetch(token, endpoint, method, data)).status, 403, endpoint);
       }
@@ -527,7 +536,7 @@ test("Действующие правила проверяют get, list, query,
     assert.equal((await firestoreFetch(owner.idToken, endpoint)).status, 200, endpoint);
     assert.equal((await firestoreFetch(owner.idToken, endpoint, "PATCH", payload(2))).status, 200, endpoint);
   }
-  for (const token of [owner.idToken, null, outsider.idToken]) {
+  for (const token of [owner.idToken, null, owner.staleToken, outsider.idToken]) {
     const expected = token === owner.idToken ? 200 : 403;
     assert.equal((await firestoreFetch(token, `${programPath}/results`)).status, expected);
     const query = { structuredQuery: {
@@ -752,4 +761,165 @@ test("Привязка Google в Auth Emulator сохраняет UID и отк�
   }, { email, existing });
   assert.deepEqual(linked, { collision: "auth/credential-already-in-use", sameUser: true });
   await context.close();
+});
+
+test("Firestore принимает Email/Password после обновления ID token в приложении", { timeout: 45_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await pageFor(context);
+  const email = `token-${crypto.randomUUID()}@example.test`;
+  await page.goto(origin);
+  await signUp(page, email, "SyntheticTest123");
+  await closeAccount(page);
+  await preparePlan(page);
+  await until(page, "#syncStatus", "verify");
+  const tokenBefore = await page.evaluate(async () => {
+    const { getAuth } = await import("./firebase-sdk/firebase-auth.js");
+    const person = getAuth().currentUser;
+    return { token: await person.getIdToken(), userId: person.uid, verified: (await person.getIdTokenResult()).claims.email_verified };
+  });
+  assert.equal(tokenBefore.verified, false);
+  const endpoint = `/users/${tokenBefore.userId}/profile/current`;
+  assert.equal((await firestoreFetch(tokenBefore.token, endpoint)).status, 403);
+  await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+  assert.equal((await firestoreFetch(tokenBefore.token, endpoint)).status, 403);
+  await accountMenu(page);
+  await accountAction(page, "verify").click();
+  await until(page, "#syncStatus", "synced");
+  const tokenAfter = await page.evaluate(async () => {
+    const { getAuth } = await import("./firebase-sdk/firebase-auth.js");
+    const result = await getAuth().currentUser.getIdTokenResult();
+    return { token: result.token, verified: result.claims.email_verified };
+  });
+  assert.equal(tokenAfter.verified, true);
+  assert.notEqual(tokenAfter.token, tokenBefore.token);
+  assert.equal((await firestoreFetch(tokenAfter.token, endpoint)).status, 200);
+  assert.equal((await firestoreFetch(tokenBefore.token, endpoint)).status, 403);
+  await context.close();
+});
+
+test("Очистка с двух устройств защищает историю, требует архив и восстанавливается после потери ответа", { timeout: 110_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const peerContext = await browser.newContext({ serviceWorkers: "block" });
+  const page = await pageFor(context);
+  const peer = await pageFor(peerContext);
+  const email = `cleanup-${crypto.randomUUID()}@example.test`;
+  const password = "SyntheticTest123";
+  await page.goto(origin);
+  await verifiedAccount(page, email, password);
+  await preparePlan(page);
+  await trainingDay(page);
+  await saveResult(page, "Сохраняемая история");
+  await until(page, "#syncStatus", "synced");
+  const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+  const path = `/users/${owner.localId}`;
+  const manifest = await (await firestoreFetch(owner.idToken, `${path}/profile/current`)).json();
+  const active = manifest.fields.program.stringValue;
+  const revision = Number(manifest.fields.revision.integerValue);
+  const generationName = prefix => prefix + "0000000-0000-4000-8000-000000000000_00000000000000000000000000000000";
+  const archive = generationName("1");
+  const history = generationName("2");
+  const pending = generationName("3");
+  const duplicate = generationName("4");
+  const unique = generationName("5");
+  const published = { state: { stringValue: "published" }, publishedRevision: { integerValue: "1" } };
+  const staged = baseRevision => ({
+    state: { stringValue: "staging" }, baseRevision: { integerValue: String(baseRevision) }, baseProgram: { stringValue: active }, chunks: { integerValue: "1" }
+  });
+  const goals = await (await firestoreFetch(owner.idToken, `${path}/programs/${active}/profile/goals`)).json();
+  const baseline = await (await firestoreFetch(owner.idToken, `${path}/programs/${active}/profile/baseline`)).json();
+  const results = await (await firestoreFetch(owner.idToken, `${path}/programs/${active}/results`)).json();
+  const result = results.documents[0];
+  const resultId = result.name.split("/").at(-1);
+  const write = async (target, fields) => {
+    const response = await firestoreFetch(owner.idToken, target, "PATCH", { fields });
+    assert.equal(response.status, 200, target);
+  };
+  for (const [program, metadata] of [[archive, published], [history, published], [pending, staged(revision)], [duplicate, staged(1)], [unique, staged(1)]]) {
+    const target = `${path}/programs/${program}`;
+    await write(target, metadata);
+    await write(`${target}/profile/goals`, goals.fields);
+    if (program === archive) await write(`${target}/profile/baseline`, baseline.fields);
+    if (program === history || program === duplicate || program === unique || program === pending) {
+      const fields = program === unique ? { ...result.fields, payload: { stringValue: '{"saved":true,"notes":"Уникальная история"}' } } : result.fields;
+      await write(`${target}/results/${resultId}`, fields);
+    }
+  }
+
+  await accountMenu(page);
+  await accountAction(page, "cleanup-preview").click();
+  await page.getByText("Старые настройки", { exact: false }).waitFor();
+  assert.equal(await page.locator('[data-account^="cleanup-select-"]').count(), 2);
+  await accountAction(page, "cleanup-select-0").click();
+  assert.equal(await accountAction(page, "cleanup-delete").count(), 0);
+  const downloadEvent = page.waitForEvent("download");
+  await accountAction(page, "cleanup-backup").click();
+  const backup = JSON.parse(await readFile(await (await downloadEvent).path(), "utf8"));
+  assert.equal(backup.program, archive);
+  assert.equal(backup.backup.version, 1);
+  assert.ok(backup.records["profile/goals"]);
+
+  await peer.goto(origin);
+  await signIn(peer, email, password);
+  await trainingDay(peer);
+  await saveResult(peer, "Новая история другого устройства", "24");
+  await until(peer, "#syncStatus", "synced");
+  await until(page, "#syncStatus", "synced");
+  await accountAction(page, "cleanup-delete").click();
+  await page.getByText(/Облачные данные изменились/).waitFor();
+  assert.equal((await firestoreFetch(owner.idToken, `${path}/programs/${archive}/profile/goals`)).status, 200);
+  await closeAccount(page);
+
+  let interrupted = false;
+  await context.route(/\/databases\/[^/?]+(?:\/documents)?:commit(?:\?|$)/, async route => {
+    const body = route.request().postData();
+    if (interrupted || !body?.includes(archive) || !body.includes('"delete"')) {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    interrupted = true;
+    await route.abort("connectionreset");
+  });
+  const recovery = await page.evaluate(async () => {
+    const { getAuth } = await import("./firebase-sdk/firebase-auth.js");
+    const { getFirestore } = await import("./firebase-sdk/firebase-firestore.js");
+    const { createFirestoreAdapter } = await import("./src/firebase-client.mjs");
+    const person = getAuth().currentUser;
+    const adapter = createFirestoreAdapter(getFirestore(), person.uid, () => Boolean(person));
+    const { candidates } = await adapter.previewCleanup(null, () => true);
+    const target = candidates[0];
+    // If the SDK cannot recover the response, repeating this confirmation still returns the receipt.
+    const first = await adapter.confirmCleanup(target, () => true).catch(() => null);
+    const repeated = await adapter.confirmCleanup(target, () => true);
+    return { first, repeated, target: target.program };
+  });
+  assert.equal(interrupted, true);
+  assert.ok(recovery.first === null || recovery.first === 2);
+  assert.deepEqual({ count: recovery.repeated, target: recovery.target }, { count: 2, target: archive });
+  assert.equal((await firestoreFetch(owner.idToken, `${path}/programs/${archive}/profile/goals`)).status, 404);
+  assert.equal((await firestoreFetch(owner.idToken, `${path}/programs/${archive}/profile/baseline`)).status, 404);
+  assert.equal((await firestoreFetch(owner.idToken, `${path}/programs/${history}/results/${resultId}`)).status, 200);
+  assert.equal((await firestoreFetch(owner.idToken, `${path}/programs/${pending}/results/${resultId}`)).status, 200);
+  assert.equal((await firestoreFetch(owner.idToken, `${path}/programs/${unique}/results/${resultId}`)).status, 200);
+
+  const manual = generationName("0");
+  await write(`${path}/programs/${manual}`, published);
+  await write(`${path}/programs/${manual}/profile/goals`, goals.fields);
+  await accountMenu(page);
+  await accountAction(page, "cleanup-preview").click();
+  await accountAction(page, "cleanup-select-0").click();
+  await page.getByText(manual, { exact: true }).waitFor();
+  const manualArchive = page.waitForEvent("download");
+  await accountAction(page, "cleanup-backup").click();
+  assert.equal(JSON.parse(await readFile(await (await manualArchive).path(), "utf8")).program, manual);
+  await accountAction(page, "cleanup-delete").click();
+  await page.getByText(/Облачная копия удалена/).waitFor();
+  assert.equal((await firestoreFetch(owner.idToken, `${path}/programs/${manual}/profile/goals`)).status, 404);
+  await page.reload();
+  await until(page, "#syncStatus", "synced");
+  await trainingDay(page);
+  await until(page, "#sessionNotes", "Новая история другого устройства");
+  await context.close();
+  await peerContext.close();
 });

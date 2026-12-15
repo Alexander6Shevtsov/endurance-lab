@@ -345,7 +345,7 @@ function renderDashboard(){
   ${!plan.testWeek&&!plan.deloadWeek?`<div class="info-box" style="margin-top:14px"><strong>Силовой день:</strong> ${strengthSummary}. RPE 7–8; повышение резинки только после двух успешных тренировок на верхней границе диапазона. Силовая работа <strong>заменяет</strong> аналогичные упражнения WOD.</div>`:""}
   ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">${summary.finished<summary.required?"Не все занятия отмечены: следующая нагрузка станет легче.":"Повторы, RPE, CrossFit и дополнительные упражнения будут учтены."}</p></div><button type="button" class="primary-button" data-action="generate-next">Сформировать неделю ${plan.weekNumber+1} ↗</button></section>`:""}
   <details class="history-collapse"><summary>История и график прогресса</summary>${renderLongHistory()}${renderChart()}</details>
-  <div class="toolbar"><button class="ghost-button small-button" data-action="export-backup">↓ Резервная копия</button><button class="ghost-button small-button" data-action="import-backup">↑ Импорт</button><button class="ghost-button small-button" data-action="print-plan">⎙ Печать</button><button class="ghost-button small-button" data-action="reset-all">Сбросить</button></div>
+  <div class="toolbar"><button class="ghost-button small-button" data-action="export-backup">↓ Резервная копия</button><button class="ghost-button small-button" data-action="import-backup">↑ Импорт</button><button class="ghost-button small-button" data-action="print-plan">⎙ Печать</button><button class="ghost-button small-button" data-action="reset-all">Сбросить программу</button></div>
   <div class="footer"><span>Прогрессия — консервативная тренировочная эвристика. При боли или ухудшении техники нагрузку уменьшают.</span></div>`;
 }
 function renderApplication(){
@@ -667,7 +667,8 @@ async function importBackup(file) {
   }
   const scope = scopeVersion;
   try {
-    const parsed = validateBackup(JSON.parse(await file.text()));
+    const source = JSON.parse(await file.text());
+    const parsed = validateBackup(source?.format === "endurance-cloud-archive-v1" ? source.backup : source);
     if (scope !== scopeVersion || request !== importRequest) return;
     requestConfirmation({
       title:"Восстановить резервную копию?",
@@ -730,7 +731,7 @@ async function handleAction(button){
   if(action==="import-backup"){backupFile.click();return;}
   if(action==="print-plan"){window.print();return;}
   if(action==="reset-all"){
-    requestConfirmation({title:"Удалить все данные?",message:"Сброс очистит активную программу, включая планы, максимумы и отметки. Сначала экспортируй резервную копию.",confirmLabel:"Удалить программу",danger:true,onConfirm:async()=>{
+    requestConfirmation({title:"Сбросить активную программу?",message:"Приложение начнёт новую программу. В аккаунте прежняя облачная копия сохранится. Для локального режима сначала скачай резервную копию.",confirmLabel:"Сбросить программу",danger:true,onConfirm:async()=>{
       application=initialApplication();
       if (!await persistApplication({replace:true, clear:true})) return;
       renderApplication();showToast("Программа сброшена.");

@@ -1,8 +1,8 @@
 const cachePrefix = `endurance-lab-${self.registration.scope}-`;
 // Bump with each deployment that changes the local shell.
-const cacheName = `${cachePrefix}2`;
+const cacheName = `${cachePrefix}3`;
 const localAssets = [
-  "./index.html", "./src/app.mjs", "./src/account-ui.mjs", "./src/app-data.mjs",
+  "./index.html", "./src/app.mjs", "./src/account-ui.mjs", "./src/app-data.mjs", "./src/cloud-cleanup.mjs",
   "./src/firebase-client.mjs", "./src/firebase-config.mjs", "./src/initial.mjs",
   "./src/local-store.mjs", "./src/shared.mjs", "./src/sync.mjs", "./src/training.mjs"
 ].map(path => new URL(path, self.registration.scope).href);

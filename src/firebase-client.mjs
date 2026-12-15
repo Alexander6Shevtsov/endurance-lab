@@ -1,16 +1,17 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
 import {
   browserLocalPersistence, browserPopupRedirectResolver, connectAuthEmulator, createUserWithEmailAndPassword,
-  getIdToken, GoogleAuthProvider, indexedDBLocalPersistence, initializeAuth, linkWithPopup, onAuthStateChanged, reload,
+  getIdTokenResult, GoogleAuthProvider, indexedDBLocalPersistence, initializeAuth, linkWithPopup, onAuthStateChanged, reload,
   sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signInWithPopup, signOut
 } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-auth.js";
 import {
   collection, connectFirestoreEmulator, doc as firestoreDocument, getDocFromServer, getDocsFromServer, getFirestore, onSnapshot,
-  query, runTransaction, where
+  documentId, limit, orderBy, query, runTransaction, startAfter, where
 } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-firestore.js";
 import * as configuration from "./firebase-config.mjs";
-import { collections, parseRecordPayload, recordPayload, validateRecord } from "./app-data.mjs";
+import { canonicalJSON, collections, parseRecordPayload, recordPayload, validateRecord } from "./app-data.mjs";
 import { CloudChangedError, CloudDataError } from "./sync.mjs";
+import { assertCleanupPreview, cleanupBackup, cleanupPageSize, cleanupRecordLimit, obsoleteGeneration, previewGeneration } from "./cloud-cleanup.mjs";
 
 const maximumBatchPayload = 4_000_000;
 const encoder = new TextEncoder();
@@ -51,6 +52,7 @@ function decode(name, data, upper, lower) {
 export function createFirestoreAdapter(database, userId, signedIn) {
   const userDocument = firestoreDocument(database, "users", userId);
   const manifestReference = firestoreDocument(userDocument, "profile", "current");
+  const generation = program => firestoreDocument(userDocument, "programs", program);
   const reference = (program, name) => firestoreDocument(userDocument, "programs", program, ...name.split("/"));
 
   function checkScope(isCurrent) {
@@ -87,20 +89,25 @@ export function createFirestoreAdapter(database, userId, signedIn) {
   }
 
   async function stage(expected, program, records, isCurrent) {
-    const checkpoint = firestoreDocument(userDocument, "programs", program);
+    const checkpoint = generation(program);
+    const metadata = { state: "staging", baseRevision: expected?.revision ?? 0, baseProgram: expected?.program ?? null };
     const chunks = chunksFor(records);
     let completed = 0;
     while (completed < chunks.length) {
       const nextChunk = completed;
       completed = await runTransaction(database, async transaction => {
-        await checkManifest(transaction, expected, isCurrent);
+        const current = await checkManifest(transaction, expected, isCurrent);
+        if (current?.program === program) throw new CloudChangedError();
         const snapshot = await transaction.get(checkpoint);
         checkScope(isCurrent);
-        const cursor = snapshot.exists() ? snapshot.data().chunks : 0;
+        const existing = snapshot.data();
+        if (existing?.state && (existing.state !== metadata.state || existing.baseRevision !== metadata.baseRevision ||
+            existing.baseProgram !== metadata.baseProgram)) throw new CloudChangedError();
+        const cursor = existing?.chunks ?? 0;
         if (!Number.isInteger(cursor) || cursor < nextChunk || cursor > chunks.length) throw new Error("Повреждена очередь загрузки");
         if (cursor > nextChunk) return cursor;
         for (const [name, encoded] of chunks[cursor]) transaction.set(reference(program, name), encoded);
-        transaction.set(checkpoint, { chunks: cursor + 1 });
+        transaction.set(checkpoint, { ...metadata, chunks: cursor + 1 });
         return cursor + 1;
       }, { maxAttempts: 3 });
     }
@@ -161,11 +168,97 @@ export function createFirestoreAdapter(database, userId, signedIn) {
       }));
       return names.flat();
     },
+    async previewCleanup(cursor, isCurrent) {
+      checkScope(isCurrent);
+      const head = readManifest(await getDocFromServer(manifestReference));
+      const programs = collection(userDocument, "programs");
+      const page = await getDocsFromServer(query(programs, orderBy(documentId()), ...(cursor ? [startAfter(cursor)] : []), limit(cleanupPageSize + 1)));
+      const candidates = [];
+      const entries = page.docs.slice(0, cleanupPageSize);
+      for (const entry of entries) {
+        checkScope(isCurrent);
+        const metadata = entry.data();
+        if (!programPattern.test(entry.id) || !obsoleteGeneration(metadata, head) || entry.id === head.program) continue;
+        const records = {};
+        let eligible = true;
+        for (const name of collections) {
+          const group = collection(entry.ref, name);
+          const remaining = cleanupRecordLimit + 1 - Object.keys(records).length;
+          const historyProbe = metadata.state === "published" && name !== "profile";
+          const snapshot = await getDocsFromServer(query(group, limit(historyProbe ? 1 : remaining)));
+          if (historyProbe && !snapshot.empty) {
+            eligible = false;
+            break;
+          }
+          for (const item of snapshot.docs) records[`${name}/${item.id}`] = item.data();
+          if (Object.keys(records).length > cleanupRecordLimit) {
+            eligible = false;
+            break;
+          }
+        }
+        if (!eligible) continue;
+        const active = {};
+        if (metadata.state === "staging" && Object.keys(records).some(name => !name.startsWith("profile/"))) {
+          await Promise.all(Object.keys(records).map(async name => {
+            const original = await getDocFromServer(reference(head.program, name));
+            active[name] = original.data();
+          }));
+        }
+        const candidate = previewGeneration(entry.id, metadata, head, records, active);
+        if (!candidate) continue;
+        const decodeBackup = (name, data) => decode(name, data, head.revision, 0);
+        // Verify the exact rows before offering an archive or deletion.
+        try {
+          const backup = cleanupBackup(candidate, decodeBackup);
+          candidates.push({ ...candidate, backup, operation: crypto.randomUUID() });
+        } catch (failure) {
+          if (!(failure instanceof CloudDataError || failure instanceof CloudChangedError)) throw failure;
+        }
+      }
+      checkScope(isCurrent);
+      return { candidates, cursor: page.docs.length > cleanupPageSize ? entries.at(-1).id : null };
+    },
+    async confirmCleanup(preview, isCurrent) {
+      checkScope(isCurrent);
+      if (!programPattern.test(preview.program) || !operationPattern.test(preview.operation)) throw new CloudChangedError();
+      return runTransaction(database, async transaction => {
+        checkScope(isCurrent);
+        const current = readManifest(await transaction.get(manifestReference));
+        const target = generation(preview.program);
+        const metadata = (await transaction.get(target)).data();
+        if (metadata?.state === "deleted" && metadata.operation === preview.operation) return metadata.count;
+        assertCleanupPreview(preview, current, metadata);
+        const names = Object.keys(preview.records);
+        const records = {};
+        const active = {};
+        for (const name of names) {
+          records[name] = (await transaction.get(reference(preview.program, name))).data();
+          if (!records[name] || canonicalJSON(records[name]) !== canonicalJSON(preview.records[name])) throw new CloudChangedError();
+          if (preview.history) active[name] = (await transaction.get(reference(current.program, name))).data();
+        }
+        if (!previewGeneration(preview.program, metadata, current, records, active)) throw new CloudChangedError();
+        checkScope(isCurrent);
+        for (const name of names) transaction.delete(reference(preview.program, name));
+        transaction.set(target, { state: "deleted", operation: preview.operation, count: names.length });
+        return names.length;
+      }, { maxAttempts: 3 });
+    },
     async commit(expected, program, records, replace, operation, isCurrent) {
       if (replace) await stage(expected, program, records, isCurrent);
       return runTransaction(database, async transaction => {
         const current = await checkManifest(transaction, expected, isCurrent);
         const revision = (current?.revision ?? 0) + 1;
+        if (replace) {
+          const checkpoint = generation(program);
+          const target = await transaction.get(checkpoint);
+          checkScope(isCurrent);
+          const metadata = target.data();
+          if (current?.program === program || (metadata?.state && (metadata.state !== "staging" ||
+              metadata.baseRevision !== (expected?.revision ?? 0) || metadata.baseProgram !== (expected?.program ?? null)))) {
+            throw new CloudChangedError();
+          }
+          transaction.set(checkpoint, { state: "published", publishedRevision: revision, chunks: metadata?.chunks ?? 0 });
+        }
         const versions = replace ? Object.fromEntries(collections.map(name => [name, 0])) : { ...current.versions };
         for (const [name, value] of Object.entries(records)) {
           const group = name.split("/", 1)[0];
@@ -215,11 +308,13 @@ export function initializeFirebase() {
       }
     },
     signOut: () => signOut(auth),
-    async refreshUser(user) {
-      await reload(user);
-      if (user.emailVerified) await getIdToken(user, true);
-      return user;
+    async verifiedAccess(user, refresh = false) {
+      if (auth.currentUser?.uid !== user.uid) return false;
+      if (refresh) await reload(user);
+      if (!user.emailVerified) return false;
+      const { claims } = await getIdTokenResult(user, refresh);
+      return auth.currentUser?.uid === user.uid && claims.email_verified === true;
     },
-    cloudFor: userId => createFirestoreAdapter(database, userId, () => auth.currentUser?.uid === userId)
+    cloudFor: userId => createFirestoreAdapter(database, userId, () => auth.currentUser?.uid === userId && auth.currentUser.emailVerified)
   };
 }

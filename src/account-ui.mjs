@@ -4,6 +4,8 @@ import { loadGuest, openAccountStore } from "./local-store.mjs";
 import { escapeHTML } from "./shared.mjs";
 import { CloudChangedError, CloudDataError, startSync } from "./sync.mjs";
 
+const cleanupLabels = { profile: "Настройки и цели", plans: "Планы", results: "Результаты", exercises: "Упражнения", maxima: "Максимумы" };
+
 const statusNames = {
   local: "Локально",
   pending: "Синхронизация…",
@@ -67,6 +69,8 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
   let firebaseFailed = false;
   let user;
   let session;
+  let cloud;
+  let cleanup;
   let accountView = "sign-in";
   let migrationNotice;
   let migrationChoice;
@@ -118,6 +122,8 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
     signOutDraft = false;
     session?.close();
     session = undefined;
+    cleanup = undefined;
+    cloud = undefined;
     selectScope(null, Boolean(person));
     updateStatus({ type: person ? "pending" : "local" });
     if (!person) {
@@ -134,9 +140,10 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         store.close();
         return;
       }
+      const remote = firebase.cloudFor(person.uid);
       const connected = await startSync({
         store,
-        remote: firebase.cloudFor(person.uid),
+        remote,
         canPull,
         lockPresentation,
         notify({ status, application }) {
@@ -154,9 +161,12 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         return;
       }
       session = connected;
+      cloud = remote;
       selectScope(session);
-      session.setEnabled(person.emailVerified);
       updateStatus(session.status());
+      const verified = await firebase.verifiedAccess(person).catch(() => false);
+      if (token !== generation) return;
+      session.setEnabled(verified);
       await checkMigration();
     } catch {
       if (token !== generation) return;
@@ -188,6 +198,42 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
     return initializing;
   }
 
+  function cleanupContent() {
+    if (!cleanup) return "";
+    const { candidates, cursor, selected, downloaded } = cleanup;
+    if (selected) {
+      const names = Object.keys(selected.records);
+      const counts = Object.entries(cleanupLabels).map(([group, label]) => {
+        const count = names.filter(name => name.startsWith(`${group}/`)).length;
+        return count ? `<li>${label} · ${count}</li>` : "";
+      }).join("");
+      return `<section class="account-conflict"><h3>Удалить облачную копию безвозвратно?</h3>
+        <p>Поколение <code>${escapeHTML(selected.program)}</code>. Документов к удалению — ${names.length}.</p>${counts ? `<ul>${counts}</ul>` : ""}
+        <p>${selected.history ? "Эти записи совпадают с активной программой." : "В копии нет тренировочной истории."}
+        Сохрани файл перед подтверждением.</p>
+        <div class="account-actions">${button("cleanup-backup", "Скачать резервную копию")}
+        ${downloaded ? button("cleanup-delete", "Файл сохранён, удалить копию", "danger-button") : ""}
+        ${button("cleanup-back", "Назад")}</div></section>`;
+    }
+    const items = candidates.map((candidate, index) => {
+      const description = candidate.metadata.state === "staging" ? "Незавершённый импорт" : "Старые настройки";
+      const size = Object.keys(candidate.records).length;
+      return `<li>${description} · ${size} док. ${button(`cleanup-select-${index}`, "Просмотр")}</li>`;
+    });
+    return `<section class="account-conflict"><h3>Очистка облачных копий</h3>
+      <p>Доступны копии без истории и лишние дубликаты из устаревших импортов.</p>
+      ${items.length ? `<ul>${items.join("")}</ul>` : "<p>На этой странице подходящих копий нет.</p>"}
+      <div class="account-actions">${cursor ? button("cleanup-next", "Следующая страница") : ""}
+      ${button("cleanup-close", "Закрыть список")}</div></section>`;
+  }
+
+  async function loadCleanup(cursor = null) {
+    const current = session;
+    if (current?.status().type !== "synced") return setMessage("Дождись завершения синхронизации.", true);
+    const page = await cloud.previewCleanup(cursor, () => session === current);
+    if (session === current && dialog.open) cleanup = page;
+  }
+
   function drawAccount() {
     if (!dialog.open) return;
     const focused = dialog.contains(document.activeElement) ? document.activeElement.dataset.account : null;
@@ -214,7 +260,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         !user.providerData.some(provider => provider.providerId === "google.com");
       content = `<p class="account-email"><strong>${escapeHTML(user.email ?? "Аккаунт Firebase")}</strong></p>
         <p>${statusNames[syncStatus.type]}${syncStatus.type === "offline" ? ". Изменения сохранены в этом браузере и отправятся при подключении." : ""}</p>
-        ${user.emailVerified ? "" : '<p>Открой ссылку из письма и проверь подтверждение. До этого изменения сохраняются на устройстве.</p>'}
+        ${syncStatus.type !== "verify" ? "" : '<p>Открой ссылку из письма и проверь подтверждение. До этого изменения сохраняются на устройстве.</p>'}
         ${cloudConflict ? `<section class="account-conflict">
           <h3>Данные изменились на другом устройстве</h3>
           <p>${whole ? "Выбери программу, которая будет активной. Можно скачать обе версии." : "Выбери версию для совпадающих записей. Независимые правки объединятся."}</p>
@@ -224,9 +270,11 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         ${migrationChoice ? `<section class="account-conflict"><h3>Скопировать локальный прогресс?</h3>
           <p>Данные из локального режима останутся в браузере. Если записи расходятся с данными аккаунта, приложение предложит выбрать версию.</p>
           <div class="account-actions">${button("confirm-migration", "Скопировать", "primary-button")}${button("cancel-migration", "Отмена")}</div></section>` : ""}
+        ${cleanupContent()}
         ${signOutDraft ? '<p>В открытой форме остались несохранённые изменения.</p>' : ""}
         <div class="account-actions">
-          ${user.emailVerified ? "" : button("verify", "Проверить подтверждение") + button("resend", "Отправить письмо ещё раз")}
+          ${syncStatus.type === "verify" ? button("verify", "Проверить подтверждение") + (user.emailVerified ? "" : button("resend", "Отправить письмо ещё раз")) : ""}
+          ${syncStatus.type === "synced" && !cleanup ? button("cleanup-preview", "Очистка облачных копий") : ""}
           ${migrationNotice && syncStatus.type === "synced" && !migrationChoice ? button("migrate", "Скопировать локальный прогресс") : ""}
           ${syncStatus.type === "error" ? button("retry", "Повторить") : ""}
           ${linkGoogle ? button("link-google", "Привязать Google") : ""}
@@ -277,6 +325,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
 
   dialog.addEventListener("close", () => {
     dialog.replaceChildren();
+    cleanup = undefined;
     migrationChoice = null;
     signOutDraft = false;
     message = "";
@@ -341,11 +390,51 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
       setMessage("Письмо с подтверждением отправлено.");
     });
     if (action === "verify") runAccountAction(async () => {
-      const checkedUser = await firebase.refreshUser(user);
-      if (checkedUser.uid !== user?.uid) return;
-      session?.setEnabled(checkedUser.emailVerified);
-      setMessage(checkedUser.emailVerified ? "Email подтверждён." : "Подтверждение пока не получено.");
+      const current = session;
+      const verified = await firebase.verifiedAccess(user, true);
+      if (session !== current) return;
+      session?.setEnabled(verified);
+      setMessage(verified ? "Email подтверждён." : "Подтверждение пока не получено.");
     });
+    if (action === "cleanup-preview") runAccountAction(() => loadCleanup());
+    if (action === "cleanup-next" && cleanup?.cursor) runAccountAction(() => loadCleanup(cleanup.cursor));
+    if (action === "cleanup-close") {
+      cleanup = undefined;
+      drawAccount();
+    }
+    if (action?.startsWith("cleanup-select-") && cleanup) {
+      const position = Number(action.slice("cleanup-select-".length));
+      cleanup = { ...cleanup, selected: cleanup.candidates[position], downloaded: false };
+      drawAccount();
+    }
+    if (action === "cleanup-back" && cleanup) {
+      cleanup = { ...cleanup, selected: null, downloaded: false };
+      drawAccount();
+    }
+    if (action === "cleanup-backup" && cleanup?.selected) {
+      const { program, records, backup } = cleanup.selected;
+      download({ format: "endurance-cloud-archive-v1", program, records, backup }, "облачный-архив");
+      cleanup = { ...cleanup, downloaded: true };
+      drawAccount();
+    }
+    if (action === "cleanup-delete" && cleanup?.downloaded) {
+      const current = session;
+      const selected = cleanup.selected;
+      runAccountAction(async () => {
+        if (current?.status().type !== "synced") return setMessage("Дождись завершения синхронизации.", true);
+        let count;
+        try {
+          count = await cloud.confirmCleanup(selected, () => session === current);
+        } catch (failure) {
+          if (failure instanceof CloudChangedError && session === current) cleanup = undefined;
+          throw failure;
+        }
+        if (session === current) {
+          cleanup = undefined;
+          setMessage(`Облачная копия удалена. Документов — ${count}.`);
+        }
+      });
+    }
     if (action === "retry") runAccountAction(async () => {
       if (!session?.retry()) await changeUser(user, true);
     });
@@ -380,21 +469,26 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
     }
   });
 
-  window.addEventListener("online", () => session?.requestChanges());
+  window.addEventListener("online", () => {
+    session?.requestChanges();
+    checkVerification();
+  });
   window.addEventListener("offline", () => {
     if (session) updateStatus(session.status());
     drawAccount();
   });
-  window.addEventListener("focus", () => {
+  function checkVerification() {
     const person = user;
-    if (!person || session?.status().type !== "verify" || !navigator.onLine || busy) return;
-    void firebase.refreshUser(person).then(checked => {
-      if (checked.uid === user?.uid) {
-        session?.setEnabled(checked.emailVerified);
+    const current = session;
+    if (!person || current?.status().type !== "verify" || !navigator.onLine || busy) return;
+    void firebase.verifiedAccess(person, true).then(verified => {
+      if (session === current) {
+        session.setEnabled(verified);
         drawAccount();
       }
     }).catch(() => {});
-  });
+  }
+  window.addEventListener("focus", checkVerification);
 
   void init();
   return { wake: () => session?.requestChanges() };
