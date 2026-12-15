@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests and Firebase Emulator Suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ENDURANCE_TEST_TOOLS: /tmp/endurance-test-tools
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Unit tests
+        run: node --test tests/data.test.mjs tests/sync.test.mjs tests/cloud-cleanup.test.mjs
+      - name: Compare 384 training weeks with main
+        env:
+          PREVIOUS_MAIN: ${{ github.event.before }}
+        run: |
+          baseline=origin/main
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$PREVIOUS_MAIN" != 0000000000000000000000000000000000000000 ]]; then
+            baseline="$PREVIOUS_MAIN"
+          fi
+          node tests/training-regression.mjs "$baseline"
+      - name: Install test SDK, Firebase CLI and Chromium
+        run: |
+          npm install --prefix "$ENDURANCE_TEST_TOOLS" firebase@12.7.0 firebase-tools@15.40.0 playwright-core@1.66.0
+          "$ENDURANCE_TEST_TOOLS/node_modules/.bin/playwright-core" install --with-deps chromium
+      - name: Chromium and Firestore Security Rules against local emulators
+        run: |
+          "$ENDURANCE_TEST_TOOLS/node_modules/.bin/firebase" emulators:exec \
+            --only auth,firestore --project demo-endurance-lab --config firebase.json \
+            'node --test tests/browser.test.mjs'
