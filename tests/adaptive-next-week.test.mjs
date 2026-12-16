@@ -9,6 +9,7 @@ import { addDays } from "../src/shared.mjs";
 import { adviseCrossfitDay } from "../src/adaptive-crossfit-day.mjs";
 import { prescribeTask } from "../src/adaptive-training.mjs";
 import { assessDeload, estimateWeeklyVolume } from "../src/adaptive-weekly-volume.mjs";
+import { inspectProgressForecast, projectMaximum } from "../src/progress-forecast.mjs";
 
 function fixture({ bands = false, weeks = 1, crossfitDays = [] } = {}) {
   const application = initialApplication();
@@ -570,4 +571,71 @@ test("Integrated accumulated-fatigue deload stores its explanation and protects 
   recordWeek(next, next.plans.at(-1), 5);
   const later = previewNextAdaptiveWeek(next, { ...input, asOf: addDays(next.plans.at(-1).startDate, 7) });
   assert.notEqual(later.deloadAssessment.reason, "accumulated-fatigue");
+});
+
+function forecastMeasurements(amounts) {
+  return amounts.map((amount, index) => ({ amount, date: addDays("2026-03-02", index * 14) }));
+}
+
+test("Maximum forecast is bounded by the horizon and uses only distinct past measurement dates", () => {
+  const measurements = forecastMeasurements([20, 24, 28]);
+  const result = projectMaximum([...measurements, { date: "2026-04-15", amount: 999 },
+    { date: "2026-03-30", amount: 100 }], 100, "2026-03-30");
+  assert.equal(result.status, "scenario");
+  assert.equal(result.observations, 3);
+  assert.deepEqual(result.checkpoints, [{ weeks: 4, low: 36, high: 36 },
+    { weeks: 8, low: 44, high: 44 }, { weeks: 12, low: 52, high: 52 }]);
+  assert.equal(result.goalWindow, null);
+  const close = projectMaximum(measurements, 40, "2026-03-30");
+  assert.deepEqual(close.goalWindow, { earliest: 6, latest: 6 });
+  assert.equal(projectMaximum(measurements, 28, "2026-03-30").status, "reached");
+});
+
+test("Forecast refuses sparse, stale, too closely spaced or nonincreasing measurements", () => {
+  const asOf = "2026-03-30";
+  assert.equal(projectMaximum([], 100, asOf).status, "insufficient");
+  assert.equal(projectMaximum(forecastMeasurements([20, 24]), 100, asOf).status, "insufficient");
+  assert.equal(projectMaximum(forecastMeasurements([20, 24, 28]), 100, "2026-05-01").status, "stale");
+  assert.equal(projectMaximum(forecastMeasurements([20, 28, 27]), 100, asOf).status, "no-positive-trend");
+  assert.equal(projectMaximum(forecastMeasurements([20, 20, 20]), 100, asOf).status, "no-positive-trend");
+  assert.equal(projectMaximum([0, 1, 2].map(position => ({
+    date: addDays("2026-03-02", position), amount: 20 + position
+  })), 100, asOf).status, "insufficient");
+});
+
+test("Progress forecast is read-only and isolates exercise history, selected pull technique and ordinary work", () => {
+  const application = fixture({ weeks: 1 });
+  application.manualMaxima = [
+    { week: 0, key: "pushes", amount: 20, date: "2026-03-02T12:00:00.000Z" },
+    { week: 1, key: "pushes", amount: 24, date: "2026-03-16T12:00:00.000Z" }
+  ];
+  const before = canonicalJSON(application);
+  const forecast = inspectProgressForecast(application, "2026-03-30");
+  assert.equal(canonicalJSON(application), before);
+  assert.equal(forecast.technique, "butterfly");
+  assert.equal(forecast.strictPulls, 20);
+  assert.equal(forecast.movements.pulls.observations, 0);
+  assert.equal(forecast.movements.pushes.observations, 2);
+  assert.equal(forecast.movements.squats.observations, 0);
+  assert.equal(forecast.movements.pushes.status, "insufficient");
+});
+
+test("Only explicit uninterrupted painless control sets enter the forecast; unknown pull variant is excluded", () => {
+  const application = fixture({ weeks: 8 });
+  const plan = application.plans.at(-1);
+  for (const day of plan.days.filter(entry => entry.tasks.length)) {
+    const task = day.tasks[0];
+    const log = application.logs[`7-${day.index}`];
+    log.actual[task.taskId] = 40;
+    log.taskFeedback = { [task.taskId]: { uninterrupted: true } };
+    if (task.exercise === "pushes") log.pain = true;
+  }
+  const asOf = addDays(plan.startDate, 7);
+  const forecast = inspectProgressForecast(application, asOf);
+  assert.equal(forecast.movements.pulls.observations, 0);
+  assert.equal(forecast.movements.pushes.observations, 0);
+  assert.equal(forecast.movements.squats.latest.amount, 40);
+  const squatDay = plan.days.find(day => day.tasks.some(task => task.exercise === "squats"));
+  application.logs[`7-${squatDay.index}`].taskFeedback[squatDay.tasks[0].taskId].uninterrupted = false;
+  assert.equal(inspectProgressForecast(application, asOf).movements.squats.observations, 0);
 });
