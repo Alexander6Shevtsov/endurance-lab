@@ -48,7 +48,7 @@ function measured(record) {
 
 function easy(record) {
   const performance = measured(record);
-  return Boolean(performance?.complete && !record.pain && !record.adjusted && record.phase !== "after" && !record.adjusted && record.phase !== "after" &&
+  return Boolean(performance?.complete && !record.pain && !record.adjusted && record.phase !== "after" &&
     (record.role !== "long" || record.uninterrupted === true) &&
     (record.plannedCadence == null || (measuredCadence(record) ?? 0) >= record.plannedCadence) &&
     (record.plannedRestSeconds == null || (Number.isInteger(record.restSeconds) && record.restSeconds <= record.plannedRestSeconds)) &&
