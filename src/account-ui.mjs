@@ -1,6 +1,6 @@
 import { canonicalJSON, exportRecords } from "./app-data.mjs";
 import { initialApplication } from "./initial.mjs";
-import { loadGuest, openAccountStore } from "./local-store.mjs";
+import { loadGuest, openAccountStore, StorageUpgradeBlockedError } from "./local-store.mjs";
 import { escapeHTML } from "./shared.mjs";
 import { CloudChangedError, CloudDataError, startSync } from "./sync.mjs";
 
@@ -192,11 +192,13 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
       if (token !== generation) return;
       session.setEnabled(verified);
       await checkMigration();
-    } catch {
+    } catch (failure) {
       if (token !== generation) return;
       if (!session) store?.close();
       updateStatus({ type: "error", error: "storage" });
-      setMessage("Не удалось открыть хранилище аккаунта. Проверь разрешения браузера или выйди, чтобы продолжить локально.", true);
+      setMessage(failure instanceof StorageUpgradeBlockedError
+        ? "Закрой остальные вкладки Endurance Lab, включая старую версию, и нажми «Повторить». Локальные записи сохранятся."
+        : "Не удалось открыть хранилище аккаунта. Проверь разрешения браузера или выйди, чтобы продолжить локально.", true);
     } finally {
       if (token === generation) {
         changing = false;
@@ -303,6 +305,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
     } else {
       const cloudConflict = session?.conflictBackup();
       const whole = syncStatus.type === "conflict" && syncStatus.whole;
+      const guarded = syncStatus.type === "conflict" && syncStatus.guarded;
       const linkGoogle = user.emailVerified && user.providerData.some(provider => provider.providerId === "password") &&
         !user.providerData.some(provider => provider.providerId === "google.com");
       content = `<p class="account-email"><strong>${escapeHTML(user.email ?? "Аккаунт Firebase")}</strong></p>
@@ -310,9 +313,9 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         ${syncStatus.type !== "verify" ? "" : '<p>Открой ссылку из письма и проверь подтверждение. Если письма нет, проверь папку «Спам». До подтверждения изменения сохраняются на устройстве.</p>'}
         ${cloudConflict ? `<section class="account-conflict">
           <h3>Данные изменились на другом устройстве</h3>
-          <p>${whole ? "Выбери программу, которая будет активной. Можно скачать обе версии." : "Выбери версию для совпадающих записей. Независимые правки объединятся."}</p>
+          <p>${guarded ? "Во время перерасчёта появились новые облачные данные. Скачай локальную копию при необходимости, прими облачную версию и повтори расчёт. Перезапись облачной истории запрещена." : whole ? "Выбери программу, которая будет активной. Можно скачать обе версии." : "Выбери версию для совпадающих записей. Независимые правки объединятся."}</p>
           <div class="account-actions">${button("export-local", "Скачать локальную")}${button("export-cloud", "Скачать облачную")}</div>
-          <div class="account-actions">${button("keep-cloud", "Применить облачную")}${button("keep-local", "Применить локальную")}</div>
+          <div class="account-actions">${button("keep-cloud", "Применить облачную")}${guarded ? "" : button("keep-local", "Применить локальную")}</div>
         </section>` : ""}
         ${migrationChoice ? `<section class="account-conflict"><h3>Скопировать локальный прогресс?</h3>
           <p>Данные из локального режима останутся в браузере. Если записи расходятся с данными аккаунта, приложение предложит выбрать версию.</p>

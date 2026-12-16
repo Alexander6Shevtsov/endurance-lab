@@ -18,11 +18,13 @@ const encoder = new TextEncoder();
 const programPattern = /^[a-f0-9-]{36}_[a-f0-9]{32}$/;
 const operationPattern = /^[a-f0-9-]{36}$/;
 const receiptLimit = 32;
+const supportedSchemas = [1, 2];
+const writeSchema = 2;
 
 function readManifest(snapshot) {
   if (!snapshot.exists()) return null;
   const { schema, program, revision, versions, receipts = [] } = snapshot.data();
-  if (schema !== 1 || typeof program !== "string" || !programPattern.test(program) ||
+  if (!supportedSchemas.includes(schema) || typeof program !== "string" || !programPattern.test(program) ||
       !Number.isSafeInteger(revision) || revision < 1 || !versions || !Array.isArray(receipts) || receipts.length > receiptLimit ||
       !receipts.every(receipt => typeof receipt === "string" && operationPattern.test(receipt)) ||
       !collections.every(name => Number.isSafeInteger(versions[name]) && versions[name] >= 0 && versions[name] <= revision)) {
@@ -62,7 +64,7 @@ export function createFirestoreAdapter(database, userId, signedIn) {
   async function checkManifest(transaction, expected, isCurrent) {
     checkScope(isCurrent);
     const current = readManifest(await transaction.get(manifestReference));
-    if ((current?.revision ?? 0) !== (expected?.revision ?? 0) || current?.program !== expected?.program) {
+    if ((current?.revision ?? 0) !== (expected?.revision ?? 0) || current?.program !== expected?.program || current?.schema !== expected?.schema) {
       throw new CloudChangedError();
     }
     checkScope(isCurrent);
@@ -269,7 +271,7 @@ export function createFirestoreAdapter(database, userId, signedIn) {
           if (!replace) transaction.set(reference(program, name), encode(name, value, revision));
         }
         const receipts = [...(current?.receipts ?? []), operation].slice(-receiptLimit);
-        const updated = { schema: 1, revision, program, versions, receipts };
+        const updated = { schema: writeSchema, revision, program, versions, receipts };
         transaction.set(manifestReference, updated);
         return updated;
       }, { maxAttempts: 3 });

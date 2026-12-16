@@ -111,17 +111,46 @@ function task(value) {
   const test = flag(value.test ?? false);
   const sets = integer(value.sets, 1, 100);
   const reps = integer(value.reps, test ? 0 : 1, 9999);
+  const target = integer(value.target ?? (test ? 0 : sets * reps), 0, 99999);
+  const setTargets = value.setTargets === undefined ? undefined : array(value.setTargets, 100, amount => integer(amount, 1, 9999));
+  if (setTargets && (test || setTargets.length !== sets || setTargets[0] !== reps || setTargets.reduce((total, amount) => total + amount, 0) !== target)) invalid();
+  const variant = value.variant === undefined ? undefined : choice(value.variant, value.exercise === "pulls" ? ["strict", "kipping", "butterfly", "assisted"] : ["bodyweight", "resisted"]);
   return {
     taskId: identifier(value.taskId),
     exercise: choice(value.exercise, exerciseKeys),
     sets, reps, test,
-    target: integer(value.target ?? (test ? 0 : sets * reps), 0, 99999),
+    target,
+    ...(setTargets ? { setTargets } : {}),
+    ...(variant !== undefined ? { variant } : {}),
+    ...(value.restSeconds !== undefined ? { restSeconds: integer(value.restSeconds, 0, 3600) } : {}),
+    ...(value.targetCadence !== undefined ? { targetCadence: integer(value.targetCadence, 1, 300) } : {}),
     description: text(value.description ?? "", 2500),
     tag: text(value.tag ?? "", 300),
     bandCode: band(value.bandCode ?? "off"),
     strengthBand: flag(value.strengthBand ?? false),
     targetRPE: value.targetRPE == null ? null : integer(value.targetRPE, 1, 10),
     rangeMax: value.rangeMax == null ? null : integer(value.rangeMax, 1, 9999)
+  };
+}
+
+function adaptiveMetadata(value) {
+  object(value);
+  const movementMap = (source, normalize, required = true) => {
+    object(source);
+    if (Object.keys(source).some(exercise => !exerciseKeys.includes(exercise))) invalid();
+    if (required && exerciseKeys.some(exercise => !Object.hasOwn(source, exercise))) invalid();
+    return Object.fromEntries(Object.entries(source).map(([exercise, entry]) => [exercise, normalize(entry)]));
+  };
+  return {
+    reference: movementMap(value.reference, amount => integer(amount, 0, 999999)),
+    forecast: movementMap(value.forecast, amount => integer(amount, 0, 999999)),
+    readiness: movementMap(value.readiness, amount => number(amount, .5, 1)),
+    cadenceGoals: movementMap(value.cadenceGoals ?? {}, amount => integer(amount, 1, 300), false),
+    bandReference: movementMap(value.bandReference ?? {}, amount => integer(amount, 0, 9999), false),
+    painClearance: movementMap(value.painClearance ?? {}, events => array(events, 3000, event => {
+      object(event);
+      return { key: text(event.key, 250), fingerprint: text(event.fingerprint, 32000) };
+    }), false)
   };
 }
 
@@ -146,6 +175,7 @@ function plan(value) {
   if (days.length !== 7) invalid();
   return {
     index, weekNumber: integer(value.weekNumber ?? index + 1, index + 1, index + 1), startDate,
+    ...(value.engine !== undefined ? { engine: choice(value.engine, ["adaptive-v2"]), adaptation: adaptiveMetadata(value.adaptation) } : {}),
     maxima: exerciseNumbers(value.maxima, 1),
     adjustment: number(value.adjustment, 0.1, 5),
     rationale: text(value.rationale ?? "", 2500),
@@ -161,13 +191,59 @@ function taskValues(source, normalize) {
   return Object.fromEntries(entries.map(([name, value]) => [identifier(name), normalize(value)]));
 }
 
+function taskFeedback(value) {
+  object(value);
+  const clean = {};
+  if (value.actualSets !== undefined) {
+    clean.actualSets = array(value.actualSets, 100, amount => integer(amount, 0, 9999));
+    if (!clean.actualSets.length || clean.actualSets.reduce((total, amount) => total + amount, 0) > 99999) invalid();
+  }
+  if (value.restSeconds !== undefined) clean.restSeconds = integer(value.restSeconds, 0, 3600);
+  if (value.activeSeconds !== undefined) clean.activeSeconds = integer(value.activeSeconds, 1, 86400);
+  if (value.uninterrupted !== undefined) clean.uninterrupted = flag(value.uninterrupted);
+  if (value.pain !== undefined) clean.pain = flag(value.pain);
+  if (!Object.keys(clean).length) invalid();
+  return clean;
+}
+
+function crossfitFeedback(value) {
+  object(value);
+  const completed = flag(value.completed);
+  if (!completed) return { completed };
+  const clean = { completed, rpe: integer(value.rpe, 1, 10) };
+  if (value.minutes !== undefined) clean.minutes = integer(value.minutes, 1, 300);
+  if (value.pain !== undefined) clean.pain = flag(value.pain);
+  if (value.movements !== undefined) {
+    const movements = Object.entries(object(value.movements));
+    if (movements.some(([exercise]) => !exerciseKeys.includes(exercise))) invalid();
+    clean.movements = Object.fromEntries(movements.map(([exercise, raw]) => {
+      object(raw);
+      const movement = {};
+      if (raw.repetitions !== undefined) movement.repetitions = integer(raw.repetitions, 0, 99999);
+      if (raw.effort !== undefined) movement.effort = integer(raw.effort, 0, 10);
+      if (raw.pain !== undefined) movement.pain = flag(raw.pain);
+      if (!Object.keys(movement).length) invalid();
+      return [exercise, movement];
+    }));
+  }
+  return clean;
+}
+
 function result(value) {
   object(value);
   const clean = { saved: flag(value.saved) };
   if (value.checks !== undefined) clean.checks = taskValues(value.checks, flag);
   if (value.actual !== undefined) clean.actual = taskValues(value.actual, amount => integer(amount, 0, 99999));
-  if (value.taskExertions !== undefined) clean.taskExertions = taskValues(value.taskExertions, amount => integer(amount, 5, 10));
-  if (value.exertion !== undefined) clean.exertion = integer(value.exertion, 5, 10);
+  if (value.taskExertions !== undefined) clean.taskExertions = taskValues(value.taskExertions, amount => integer(amount, 1, 10));
+  if (value.taskFeedback !== undefined) {
+    clean.taskFeedback = taskValues(value.taskFeedback, taskFeedback);
+    for (const [taskId, feedback] of Object.entries(clean.taskFeedback)) {
+      if (!clean.saved || clean.checks?.[taskId] !== true || !Number.isInteger(clean.actual?.[taskId])) invalid();
+      if (feedback.actualSets && feedback.actualSets.reduce((total, amount) => total + amount, 0) !== clean.actual[taskId]) invalid();
+    }
+  }
+  if (value.crossfit !== undefined) clean.crossfit = crossfitFeedback(value.crossfit);
+  if (value.exertion !== undefined) clean.exertion = integer(value.exertion, 1, 10);
   if (value.pain !== undefined) clean.pain = flag(value.pain);
   if (value.notes !== undefined) clean.notes = text(value.notes, 1000);
   if (value.updatedAt !== undefined) clean.updatedAt = timestamp(value.updatedAt);
@@ -283,18 +359,28 @@ function validateRelationships(application) {
     checkedDayKey(name, weeks);
     const [weekIndex, dayIndex] = name.split("-").map(Number);
     const dayInfo = application.plans[weekIndex].days.find(item => item.index === dayIndex);
+    if (entry.crossfit && !dayInfo.crossfit) invalid();
     const taskIds = new Set(dayInfo.tasks.map(item => item.taskId));
-    for (const values of [entry.checks, entry.actual, entry.taskExertions]) {
+    for (const values of [entry.checks, entry.actual, entry.taskExertions, entry.taskFeedback]) {
       if (values && !Object.keys(values).every(taskId => taskIds.has(taskId))) invalid();
+    }
+    for (const task of dayInfo.tasks) {
+      const feedback = entry.taskFeedback?.[task.taskId];
+      if (feedback && (!entry.saved || entry.checks?.[task.taskId] !== true || !Number.isInteger(entry.actual?.[task.taskId]))) invalid();
+      if (feedback?.actualSets && (feedback.actualSets.length !== task.sets || feedback.actualSets.reduce((total, amount) => total + amount, 0) !== entry.actual[task.taskId])) invalid();
     }
   }
   for (const name of Object.keys(application.customSessions)) checkedDayKey(name, weeks);
   if (application.manualMaxima.some(entry => entry.week > weeks)) invalid();
 }
 
+export function backupForExport(application) {
+  return { ...application, version: 2 };
+}
+
 export function validateBackup(source) {
   object(source);
-  if (source.version !== 1) invalid();
+  if (![1, 2].includes(source.version)) invalid();
   const configuration = settings(source.settings);
   const application = {
     version: 1,

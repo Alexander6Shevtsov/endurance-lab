@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
@@ -28,6 +29,8 @@ let browser;
 let server;
 let origin;
 const errors = [];
+const legacyCommit = "80adaa0a74a71d0be741d95388c53ac24036fa51";
+const legacyCookie = "endurance-test-client";
 
 before(async () => {
   server = createServer(async (request, response) => {
@@ -43,6 +46,9 @@ before(async () => {
         body = configSource;
       } else if (/^firebase-sdk\/firebase-(app|auth|firestore)\.js$/.test(filename)) {
         body = await readFile(join(sdkDirectory, filename.split("/").at(-1)), "utf8");
+      } else if (request.headers.cookie?.split(";").some(entry => entry.trim() === `${legacyCookie}=v1`) &&
+          /^(?:index\.html|src\/[a-z-]+\.mjs)$/.test(filename)) {
+        body = execFileSync("git", ["show", `${legacyCommit}:${filename}`], { cwd: root, encoding: "utf8" });
       } else {
         const path = resolve(root, filename);
         if (relative(root, path).startsWith("..")) throw new Error("Forbidden path");
@@ -50,7 +56,8 @@ before(async () => {
       }
       body = body.replaceAll("https://www.gstatic.com/firebasejs/12.7.0/", `http://${request.headers.host}/endurance-lab/firebase-sdk/`);
       response.writeHead(200, {
-        "Content-Type": filename.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8"
+        "Content-Type": filename.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8",
+        "Cache-Control": "no-store"
       }).end(body);
     } catch {
       response.writeHead(404).end();
@@ -445,7 +452,10 @@ test("Эмуляция Google-пользователя и отказ при не
   const page = await pageFor(context);
   await page.goto(origin);
   await accountMenu(page);
-  await page.waitForFunction(() => !document.querySelector('[data-account="google"]').disabled);
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-account="google"]');
+    return Boolean(button && !button.disabled);
+  });
   const claims = { sub: `test-google-${Date.now()}`, email: `google-${Date.now()}@example.test`, email_verified: true };
   const credentials = await page.evaluate(async claims => {
     const { getAuth, GoogleAuthProvider, signInWithCredential } = await import("./firebase-sdk/firebase-auth.js");
@@ -905,7 +915,7 @@ test("Очистка с двух устройств защищает истор�
   await accountAction(page, "cleanup-backup").click();
   const backup = JSON.parse(await readFile(await (await downloadEvent).path(), "utf8"));
   assert.equal(backup.program, archive);
-  assert.equal(backup.backup.version, 1);
+  assert.equal(backup.backup.version, 2);
   assert.ok(backup.records["profile/goals"]);
 
   await peer.goto(origin);
@@ -1012,4 +1022,455 @@ test("Повреждённый манифест Firestore сохраняет л�
   assert.equal(results.documents.length, 1);
   assert.equal(JSON.parse(results.documents[0].fields.payload.stringValue).notes, "Локальная запись при повреждённом манифесте");
   await context.close();
+});
+
+
+test("Detailed exercise feedback syncs across devices and survives an offline restart", { timeout: 75_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
+  const peer = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    let page = await pageFor(context);
+    const second = await pageFor(peer);
+    const email = `sets-${Date.now()}@example.test`;
+    const password = "SyntheticPass123";
+    await page.goto(origin);
+    await signUp(page, email, password);
+    await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+    await accountAction(page, "verify").click();
+    await until(page, "#syncStatus", "synced");
+    await closeAccount(page);
+    await preparePlan(page);
+    await trainingDay(page);
+    const task = page.locator(".task-row").first();
+    const taskId = await task.locator("[data-task-check]").getAttribute("data-task-check");
+    await task.locator("[data-task-check]").check();
+    await task.locator("summary").click();
+    const fields = task.locator("[data-task-set]");
+    const count = await fields.count();
+    assert.ok(count > 1);
+    const actualSets = Array.from({ length: count }, (_, position) => position + 2);
+    for (let position = 0; position < count; position++) await fields.nth(position).fill(String(actualSets[position]));
+    const total = actualSets.reduce((sum, amount) => sum + amount, 0);
+    await until(page, `[data-task-actual="${taskId}"]`, String(total));
+    await task.locator("[data-task-effort]").selectOption("3");
+    await task.locator("[data-task-rest]").fill("140");
+    await task.locator("[data-task-time]").fill("45");
+    await task.locator("[data-task-continuous]").selectOption("yes");
+    await task.locator("[data-task-pain]").check();
+    await page.locator("#sessionExertion").selectOption("4");
+    await page.locator("#sessionNotes").fill("Detailed feedback");
+    await action(page, "save-session").click();
+    await page.getByText("✓ Результат записан").waitFor();
+    await until(page, "#syncStatus", "synced");
+    await second.goto(origin);
+    await signIn(second, email, password);
+    await trainingDay(second);
+    async function checkFeedback(current) {
+      const row = current.locator(`[data-task-set="${taskId}"]`);
+      assert.deepEqual(await row.evaluateAll(nodes => nodes.map(node => Number(node.value))), actualSets);
+      await until(current, `[data-task-effort="${taskId}"]`, "3");
+      await until(current, `[data-task-rest="${taskId}"]`, "140");
+      await until(current, `[data-task-time="${taskId}"]`, "45");
+      await until(current, `[data-task-continuous="${taskId}"]`, "yes");
+      assert.equal(await current.locator(`[data-task-pain="${taskId}"]`).isChecked(), true);
+      await until(current, `[data-task-actual="${taskId}"]`, String(total));
+    }
+    await checkFeedback(second);
+    await page.waitForFunction(async () => Boolean(await caches.match(new URL("./firebase-sdk/firebase-auth.js", location.href))));
+    await context.setOffline(true);
+    await page.locator("#sessionNotes").fill("Detailed feedback offline");
+    const draft = await page.locator("#sessionNotes").elementHandle();
+    try {
+      await action(page, "save-session").click();
+      await page.waitForFunction(previous => document.getElementById("sessionNotes") !== previous &&
+        document.getElementById("sessionNotes")?.value === "Detailed feedback offline", draft);
+    } finally {
+      await draft.dispose();
+    }
+    await until(page, "#syncStatus", "offline");
+    await page.close();
+    page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "offline");
+    await trainingDay(page);
+    await checkFeedback(page);
+    await until(page, "#sessionNotes", "Detailed feedback offline");
+    await context.setOffline(false);
+    await until(page, "#syncStatus", "synced");
+    await until(second, "#sessionNotes", "Detailed feedback offline");
+    await checkFeedback(second);
+  } finally {
+    await context.close();
+    await peer.close();
+  }
+});
+
+
+async function serveLegacyClient(context) {
+  await context.addCookies([{ name: legacyCookie, value: "v1", url: origin }]);
+  return () => context.clearCookies({ name: legacyCookie });
+}
+
+test("Old production client cannot overwrite schema 2; its offline work is retained for conflict resolution after upgrade", { timeout: 100_000 }, async () => {
+  const legacy = await browser.newContext({ serviceWorkers: "block" });
+  const modern = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const removeLegacy = await serveLegacyClient(legacy);
+    const oldPage = await pageFor(legacy);
+    const newPage = await pageFor(modern);
+    const email = `version-guard-${crypto.randomUUID()}@example.test`;
+    const password = "SyntheticTest123";
+    const initial = await postAuth("accounts:signUp", { email, password, returnSecureToken: true });
+    await postAuth("accounts:sendOobCode", { requestType: "VERIFY_EMAIL", idToken: initial.idToken });
+    await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+    await oldPage.goto(origin);
+    await until(oldPage, "#syncStatus", "local");
+    await signIn(oldPage, email, password);
+    await preparePlan(oldPage);
+    await trainingDay(oldPage);
+    await saveResult(oldPage, "Version one result");
+    await until(oldPage, "#syncStatus", "synced");
+    const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+    const endpoint = `/users/${owner.localId}/profile/current`;
+    const original = await (await firestoreFetch(owner.idToken, endpoint)).json();
+    assert.equal(Number(original.fields.schema.integerValue), 1);
+
+    await legacy.setOffline(true);
+    await saveResult(oldPage, "Pending old offline edit");
+    await until(oldPage, "#syncStatus", "offline");
+
+    await newPage.goto(origin);
+    await signIn(newPage, email, password);
+    await trainingDay(newPage);
+    await until(newPage, "#sessionNotes", "Version one result");
+    const task = newPage.locator(".task-row").first();
+    await task.locator("summary").click();
+    const sets = task.locator("[data-task-set]");
+    const count = await sets.count();
+    assert.ok(count > 1);
+    for (let position = 0; position < count; position++) await sets.nth(position).fill("2");
+    await task.locator("[data-task-effort]").selectOption("3");
+    await newPage.locator("#sessionNotes").fill("Protected version two");
+    const draft = await newPage.locator("#sessionNotes").elementHandle();
+    try {
+      await action(newPage, "save-session").click();
+      await newPage.waitForFunction(previous => document.getElementById("sessionNotes") !== previous &&
+        document.getElementById("sessionNotes")?.value === "Protected version two", draft);
+    } finally {
+      await draft.dispose();
+    }
+    await until(newPage, "#syncStatus", "synced");
+    const current = await (await firestoreFetch(owner.idToken, endpoint)).json();
+    assert.equal(Number(current.fields.schema.integerValue), 2);
+
+    await legacy.setOffline(false);
+    await until(oldPage, "#syncStatus", "error");
+    await until(oldPage, "#sessionNotes", "Pending old offline edit");
+    const unchanged = await (await firestoreFetch(owner.idToken, endpoint)).json();
+    assert.deepEqual(unchanged.fields, current.fields);
+    const resultPath = `/users/${owner.localId}/programs/${current.fields.program.stringValue}/results`;
+    const cloud = await (await firestoreFetch(owner.idToken, resultPath)).json();
+    const saved = JSON.parse(cloud.documents[0].fields.payload.stringValue);
+    assert.equal(saved.notes, "Protected version two");
+    assert.deepEqual(Object.values(saved.taskFeedback)[0].actualSets, Array(count).fill(2));
+
+    const rejectsNewBackup = await oldPage.evaluate(async () => {
+      const { validateBackup } = await import("./src/app-data.mjs");
+      const { initialApplication } = await import("./src/initial.mjs");
+      try {
+        validateBackup({ ...initialApplication(), version: 2 });
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    assert.equal(rejectsNewBackup, true);
+
+    await removeLegacy();
+    await oldPage.reload();
+    await until(oldPage, "#syncStatus", "conflict");
+    await trainingDay(oldPage);
+    await until(oldPage, "#sessionNotes", "Pending old offline edit");
+  } finally {
+    await legacy.close();
+    await modern.close();
+  }
+});
+
+test("Local upgrade preserves the account queue and isolates new guest backups from legacy writes", async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "local");
+    const outcome = await page.evaluate(async () => {
+      const storage = await import("./src/local-store.mjs");
+      const { initialApplication } = await import("./src/initial.mjs");
+      const legacyKey = "endurance_lab_personal_plan_v1";
+      const protectedKey = "endurance_lab_personal_plan_v2";
+      const legacy = initialApplication();
+      legacy.baseline.pulls = 25;
+      localStorage.setItem(legacyKey, JSON.stringify(legacy));
+      const expected = storage.guestBackupSource();
+      const migrated = storage.loadGuest(expected);
+      migrated.baseline.pulls = 30;
+      const serialized = await storage.saveGuest(migrated, expected, () => true);
+      legacy.baseline.pulls = 5;
+      localStorage.setItem(legacyKey, JSON.stringify(legacy));
+      const guestPreserved = storage.loadGuest().baseline.pulls === 30 &&
+        JSON.parse(serialized).version === 2 && localStorage.getItem(protectedKey) === serialized;
+
+      const openLegacy = () => new Promise((resolve, reject) => {
+        const request = indexedDB.open("endurance-lab-sync-v1", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("accounts");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const oldDatabase = await openLegacy();
+      await new Promise((resolve, reject) => {
+        const transaction = oldDatabase.transaction("accounts", "readwrite");
+        transaction.objectStore("accounts").put({ serial: 7, working: { marker: "pending" } }, "upgrade-test");
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error);
+      });
+      let blocked = false;
+      try {
+        await storage.openAccountStore("upgrade-test");
+      } catch (failure) {
+        blocked = failure instanceof storage.StorageUpgradeBlockedError;
+      } finally {
+        oldDatabase.close();
+      }
+      const store = await storage.openAccountStore("upgrade-test");
+      const preserved = await store.load();
+      store.close();
+      let oldVersionRejected = false;
+      try {
+        const reopened = await openLegacy();
+        reopened.close();
+      } catch (failure) {
+        oldVersionRejected = failure.name === "VersionError";
+      }
+      return { guestPreserved, blocked, preserved, oldVersionRejected };
+    });
+    assert.deepEqual(outcome, { guestPreserved: true, blocked: true,
+      preserved: { serial: 7, working: { marker: "pending" } }, oldVersionRejected: true });
+  } finally {
+    await context.close();
+  }
+});
+
+
+test("CrossFit workload remains separate from profile repetitions and syncs across devices", { timeout: 75000 }, async () => {
+  const first = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  const peer = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const page = await pageFor(first);
+    const second = await pageFor(peer);
+    const email = `wod-${crypto.randomUUID()}@example.test`;
+    const password = "SyntheticTest123";
+    await page.goto(origin);
+    await verifiedAccount(page, email, password);
+    await preparePlan(page);
+    let combinedIndex;
+    for (const chip of await page.locator(".day-chip").all()) {
+      await selectDay(page, chip);
+      if (await page.locator("#sessionNotes").isVisible() && await page.locator("#wodRPE").count()) {
+        combinedIndex = await chip.getAttribute("data-index");
+        break;
+      }
+    }
+    assert.ok(combinedIndex !== undefined);
+    await page.locator("details").filter({ has: page.locator("#wodState") }).locator("summary").click();
+    await page.locator("#wodState").selectOption("completed");
+    await page.locator("#wodRPE").selectOption("7");
+    await page.locator("#wodMinutes").fill("45");
+    await page.locator('[data-wod-reps="pulls"]').fill("0");
+    await page.locator('[data-wod-effort="pulls"]').selectOption("0");
+    await page.locator('[data-wod-reps="squats"]').fill("120");
+    await page.locator('[data-wod-effort="squats"]').selectOption("9");
+    await saveResult(page, "Independent workload", "13");
+    await until(page, "#syncStatus", "synced");
+    await second.goto(origin);
+    await signIn(second, email, password);
+    await selectDay(second, second.locator(`.day-chip[data-index="${combinedIndex}"]`));
+    await until(second, "#sessionNotes", "Independent workload");
+    await until(second, "#wodMinutes", "45");
+    await until(second, "#wodRPE", "7");
+    await until(second, '[data-wod-reps="pulls"]', "0");
+    await until(second, '[data-wod-reps="pushes"]', "");
+    await until(second, '[data-wod-reps="squats"]', "120");
+    await until(second, '[data-wod-effort="squats"]', "9");
+    assert.equal(await second.locator("[data-task-actual]").first().inputValue(), "13");
+    const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+    const path = `/users/${owner.localId}`;
+    const manifest = await (await firestoreFetch(owner.idToken, `${path}/profile/current`)).json();
+    const results = await (await firestoreFetch(owner.idToken, `${path}/programs/${manifest.fields.program.stringValue}/results`)).json();
+    const result = JSON.parse(results.documents[0].fields.payload.stringValue);
+    assert.deepEqual(result.crossfit, { completed: true, rpe: 7, minutes: 45, pain: false,
+      movements: { pulls: { repetitions: 0, effort: 0 }, squats: { repetitions: 120, effort: 9 } } });
+    assert.equal(Object.values(result.actual).reduce((total, amount) => total + amount, 0), 13);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await first.close();
+    await peer.close();
+  }
+});
+
+
+test("Remaining-week preview is read only until confirmation and preserves recorded future workouts", { timeout: 75000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  try {
+    const page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "local");
+    const seeded = await page.evaluate(async () => {
+      const { initialApplication } = await import("./src/initial.mjs");
+      const { createTraining } = await import("./src/training.mjs");
+      const { addDays, localISOString } = await import("./src/shared.mjs");
+      const { backupForExport } = await import("./src/app-data.mjs");
+      const application = initialApplication();
+      application.settings = { ...application.settings, startDate: addDays(localISOString(new Date()), 1),
+        bandsEnabled: false, crossfitDays: [], technique: "strict" };
+      application.baseline = { pulls: 25, pushes: 36, squats: 80 };
+      application.strictPulls = 25;
+      application.plans = [createTraining(() => application).generateWeek(0)];
+      application.step = 3;
+      const day = application.plans[0].days.find(entry => entry.tasks.length);
+      application.selectedDay = day.index;
+      const key = `0-${day.index}`;
+      application.logs[key] = { saved: true, notes: "Protected workout", exertion: 7,
+        checks: Object.fromEntries(day.tasks.map(task => [task.taskId, true])),
+        actual: Object.fromEntries(day.tasks.map(task => [task.taskId, task.target])) };
+      const serialized = JSON.stringify(backupForExport(application));
+      localStorage.setItem("endurance_lab_personal_plan_v2", serialized);
+      return { serialized, key, dayIndex: day.index };
+    });
+    await page.reload();
+    await until(page, "#syncStatus", "local");
+    await action(page, "replan-week").waitFor();
+    await action(page, "replan-week").click();
+    for (const exercise of ["pulls", "pushes", "squats"]) {
+      await page.locator(`[data-replan-reference="${exercise}"]`).fill("100");
+      await page.locator(`[data-replan-external="${exercise}"]`).fill("0");
+      await page.locator(`[data-replan-readiness="${exercise}"]`).selectOption("0.75");
+    }
+    await page.locator("#replanAcknowledged").check();
+    await action(page, "preview-replan").click();
+    await action(page, "apply-replan").waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v2")), seeded.serialized);
+    await action(page, "apply-replan").click();
+    await page.waitForFunction(original => localStorage.getItem("endurance_lab_personal_plan_v2") !== original, seeded.serialized);
+    await page.locator("#dialogHost").locator('[role="dialog"]').waitFor({ state: "detached" });
+    const updated = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v2")));
+    const original = JSON.parse(seeded.serialized);
+    assert.deepEqual(updated.logs, original.logs);
+    assert.deepEqual(updated.plans[0].days.find(day => day.index === seeded.dayIndex),
+      original.plans[0].days.find(day => day.index === seeded.dayIndex));
+    assert.notDeepEqual(updated.plans[0], original.plans[0]);
+    for (const day of updated.plans[0].days) {
+      for (const task of day.tasks) {
+        const previous = original.plans[0].days.find(entry => entry.index === day.index).tasks.find(entry => entry.taskId === task.taskId);
+        assert.ok(task.target <= previous.target);
+      }
+    }
+    await page.reload();
+    await until(page, "#syncStatus", "local");
+    await selectDay(page, page.locator(`.day-chip[data-index="${seeded.dayIndex}"]`));
+    await until(page, "#sessionNotes", "Protected workout");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await context.close();
+  }
+});
+
+
+test("Adaptive activation creates a new week after explicit calibration and syncs without changing historical records", { timeout: 75000 }, async () => {
+  const first = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  const peer = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const page = await pageFor(first);
+    const second = await pageFor(peer);
+    const email = `adaptive-${crypto.randomUUID()}@example.test`;
+    const password = "SyntheticTest123";
+    await page.goto(origin);
+    await verifiedAccount(page, email, password);
+    await action(page, "navigate", '[data-index="1"]').click();
+    const start = await page.evaluate(async () => {
+      const { localISOString, addDays } = await import("./src/shared.mjs");
+      return addDays(localISOString(new Date()), -7);
+    });
+    await page.locator("#goalStartDate").fill(start);
+    await action(page, "continue-to-maxima").click();
+    await page.locator("#baseline_pulls").fill("25");
+    await page.locator("#baseline_pushes").fill("36");
+    await page.locator("#baseline_squats").fill("80");
+    await page.locator("#baseline_strictPulls").fill("20");
+    await action(page, "calculate-first-week").click();
+    await action(page, "generate-next").waitFor();
+    await trainingDay(page);
+    await saveResult(page, "Historical result", "15");
+    await until(page, "#syncStatus", "synced");
+    const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+    const prefix = `/users/${owner.localId}`;
+    const manifestPath = `${prefix}/profile/current`;
+    const getRecords = async () => {
+      const manifest = await (await firestoreFetch(owner.idToken, manifestPath)).json();
+      const program = `${prefix}/programs/${manifest.fields.program.stringValue}`;
+      const plans = await (await firestoreFetch(owner.idToken, `${program}/plans`)).json();
+      const results = await (await firestoreFetch(owner.idToken, `${program}/results`)).json();
+      return { plans: plans.documents.map(document => JSON.parse(document.fields.payload.stringValue)), results: results.documents.map(document => JSON.parse(document.fields.payload.stringValue)) };
+    };
+    const before = await getRecords();
+    await action(page, "activate-adaptive").click();
+    for (const exercise of ["pulls", "pushes", "squats"]) {
+      await page.locator(`[data-adaptive-reference="${exercise}"]`).fill("150");
+      await page.locator(`[data-adaptive-forecast="${exercise}"]`).fill("0");
+      await page.locator(`[data-adaptive-readiness="${exercise}"]`).selectOption("1");
+      const band = page.locator(`[data-adaptive-band="${exercise}"]`);
+      if (await band.count()) await band.fill("30");
+    }
+    await page.locator("#adaptiveAcknowledged").check();
+    await action(page, "preview-adaptive").click();
+    await action(page, "apply-adaptive").waitFor();
+    assert.deepEqual(await getRecords(), before);
+    await action(page, "apply-adaptive").click();
+    await action(page, "activate-adaptive").waitFor({ state: "detached" });
+    await until(page, "#syncStatus", "synced");
+    const after = await getRecords();
+    assert.equal(after.plans.length, 2);
+    assert.deepEqual(after.plans.find(plan => plan.index === 0), before.plans[0]);
+    assert.deepEqual(after.results, before.results);
+    const plan = after.plans.find(entry => entry.index === 1);
+    assert.equal(plan.engine, "adaptive-v2");
+    assert.ok(plan.days.flatMap(day => day.tasks).some(task => task.variant === "strict"));
+    await second.goto(origin);
+    await signIn(second, email, password);
+    await second.getByText("Engine 2.0", { exact: true }).waitFor();
+    assert.equal(await action(second, "next-view-week").isDisabled(), true);
+    await action(second, "generate-next").click();
+    await second.locator("#adaptiveForm").waitFor();
+    assert.equal(await second.locator('[data-adaptive-reference="pulls"]').inputValue(), "150");
+    await action(second, "close-dialog").click();
+    await trainingDay(page);
+    const check = page.locator("[data-task-check]").first();
+    const actual = page.locator("[data-task-actual]").first();
+    await check.check();
+    assert.equal(await actual.inputValue(), "", "Adaptive tasks must not invent actual repetitions");
+    await page.locator("#sessionExertion").selectOption("7");
+    await action(page, "save-session").click();
+    await page.getByText(/^Введи число повторений:/).waitFor();
+    assert.deepEqual((await getRecords()).results, before.results);
+    await saveResult(page, "Explicit adaptive result", "0");
+    await until(page, "#syncStatus", "synced");
+    const recorded = (await getRecords()).results;
+    assert.equal(recorded.length, before.results.length + 1);
+    const explicit = recorded.find(entry => entry.notes === "Explicit adaptive result");
+    assert.ok(explicit);
+    assert.ok(Object.values(explicit.actual).every(amount => amount === 0));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await first.close();
+    await peer.close();
+  }
 });

@@ -314,3 +314,58 @@ test("Повреждение манифеста во время контроль
     session.close();
   }
 });
+
+
+test("Sensitive plan revisions require an unchanged synchronized source", async () => {
+  const setup = fixture();
+  const session = await setup.connect();
+  try {
+    await until(() => session.status().type === "synced");
+    const previous = session.getApplication();
+    setup.publish({ "results/0-1": { saved: true, notes: "Remote result" } });
+    await until(() => session.getApplication().logs["0-1"]?.notes === "Remote result");
+    await until(() => session.status().type === "synced");
+    const revised = structuredClone(previous);
+    revised.plans[0].rationale = "Stale preview";
+    await assert.rejects(session.save(revised, previous, { requireCurrent: true }), CloudChangedError);
+    assert.equal(session.getApplication().logs["0-1"].notes, "Remote result");
+    assert.notEqual(session.getApplication().plans[0].rationale, "Stale preview");
+  } finally {
+    session.close();
+  }
+});
+
+test("Concurrent cloud result blocks a guarded revision and cannot be overwritten by conflict resolution", async () => {
+  const setup = fixture();
+  const originalCommit = setup.remote.commit;
+  let entered;
+  const suspended = new Promise(resolve => { entered = resolve; });
+  let release;
+  setup.remote.commit = async (...parameters) => {
+    entered();
+    await new Promise(resolve => { release = resolve; });
+    return originalCommit(...parameters);
+  };
+  const session = await setup.connect();
+  try {
+    await until(() => session.status().type === "synced");
+    const previous = session.getApplication();
+    const revised = structuredClone(previous);
+    revised.plans[0].rationale = "Guarded preview";
+    await session.save(revised, previous, { requireCurrent: true });
+    await suspended;
+    setup.publish({ "results/0-1": { saved: true, notes: "Newly completed elsewhere" } });
+    release();
+    await until(() => session.status().type === "conflict");
+    assert.equal(session.status().guarded, true);
+    assert.equal(session.conflictBackup().application.logs["0-1"].notes, "Newly completed elsewhere");
+    await assert.rejects(session.resolve(true, setup.head().revision), CloudChangedError);
+    await session.resolve(false, setup.head().revision);
+    await until(() => session.status().type === "synced");
+    assert.equal(session.getApplication().logs["0-1"].notes, "Newly completed elsewhere");
+    assert.notEqual(session.getApplication().plans[0].rationale, "Guarded preview");
+    assert.equal(setup.records()["results/0-1"].notes, "Newly completed elsewhere");
+  } finally {
+    session.close();
+  }
+});
