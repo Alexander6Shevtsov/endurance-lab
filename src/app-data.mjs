@@ -123,6 +123,7 @@ function task(value) {
     ...(setTargets ? { setTargets } : {}),
     ...(variant !== undefined ? { variant } : {}),
     ...(value.restSeconds !== undefined ? { restSeconds: integer(value.restSeconds, 0, 3600) } : {}),
+    ...(value.targetCadence !== undefined ? { targetCadence: integer(value.targetCadence, 1, 300) } : {}),
     description: text(value.description ?? "", 2500),
     tag: text(value.tag ?? "", 300),
     bandCode: band(value.bandCode ?? "off"),
@@ -177,6 +178,7 @@ function taskFeedback(value) {
   }
   if (value.restSeconds !== undefined) clean.restSeconds = integer(value.restSeconds, 0, 3600);
   if (value.activeSeconds !== undefined) clean.activeSeconds = integer(value.activeSeconds, 1, 86400);
+  if (value.uninterrupted !== undefined) clean.uninterrupted = flag(value.uninterrupted);
   if (value.pain !== undefined) clean.pain = flag(value.pain);
   if (!Object.keys(clean).length) invalid();
   return clean;
