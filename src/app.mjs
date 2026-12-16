@@ -733,7 +733,7 @@ function openAdaptiveDialog(){
   const previousConfig=previous.adaptation;
   const bands=exerciseKeys.filter(exercise=>exercise!=="pulls"&&application.settings.bandsEnabled&&application.settings.bands[exercise]!=="off");
   pendingAdaptive=null;
-  dialogHost.innerHTML=`<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">ENGINE 2.0</div><h2 id="dialogTitle">Неделя ${report.week+1}: адаптивная нагрузка</h2><p>История и уже созданные недели останутся без изменений. Проверь максимумы: ${exerciseKeys.map(exercise=>report.maxima[exercise]).join(" / ")}. Строгие подтягивания: ${report.technique==="strict"?report.maxima.pulls:report.strictPulls}.</p><form id="adaptiveForm" novalidate><p>Подтверди переносимый недельный объём без резинок, включая CrossFit. Предложенные значения — только исходные ориентиры. Не увеличивай их без подтверждённого опыта.</p>${exerciseKeys.map(exercise=>{
+  dialogHost.innerHTML=`<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">ENGINE 2.0</div><h2 id="dialogTitle">Неделя ${report.week+1}: адаптивная нагрузка</h2><p>История и уже созданные недели останутся без изменений. Проверь максимумы: ${exerciseKeys.map(exercise=>report.maxima[exercise]).join(" / ")}. Строгие подтягивания: ${report.technique==="strict"?report.maxima.pulls:report.strictPulls}.</p><form id="adaptiveForm" novalidate><p id="adaptiveValidation" class="subtle-alert" role="alert" hidden></p><p>Подтверди переносимый недельный объём без резинок, включая CrossFit. Предложенные значения — только исходные ориентиры. Не увеличивай их без подтверждённого опыта.</p>${exerciseKeys.map(exercise=>{
     const suggestion=report.exposures[exercise][0]?.combinedComparableTotal;
     const knownWod=!report.workload.movements[exercise].unknownVolume;
     const events=report.painEvents[exercise];
@@ -742,7 +742,12 @@ function openAdaptiveDialog(){
 }
 function showAdaptivePreview(){
   const form=document.getElementById("adaptiveForm");
-  if(!form||!document.getElementById("adaptiveAcknowledged")?.checked){showToast("Подтверди исходные данные.");return;}
+  if(!form)return;
+  const warning=document.getElementById("adaptiveValidation");
+  const invalid=(message,field)=>{warning.textContent=message;warning.hidden=false;if(field){field.setAttribute("aria-invalid","true");field.focus();}else warning.scrollIntoView({block:"nearest"});showToast(message);};
+  warning.hidden=true;
+  for(const field of form.querySelectorAll("[aria-invalid]"))field.removeAttribute("aria-invalid");
+  if(!document.getElementById("adaptiveAcknowledged")?.checked){invalid("Подтверди исходные данные.",document.getElementById("adaptiveAcknowledged"));return;}
   const report=inspectTrainingHistory(application);
   const reference={},forecast={},readiness={},bandReference={},cadenceGoals={},painClearance={};
   for(const exercise of exerciseKeys){
@@ -751,10 +756,16 @@ function showAdaptivePreview(){
     const ready=form.querySelector(`[data-adaptive-readiness="${exercise}"]`).value;
     const cadence=form.querySelector(`[data-adaptive-cadence="${exercise}"]`).value;
     const bandField=form.querySelector(`[data-adaptive-band="${exercise}"]`);
-    if(volume===""||external===""||ready===""||numericValue(volume,0,999999)===null||numericValue(external,0,999999)===null||
-        cadence!==""&&numericValue(cadence,1,300)===null||bandField&&(bandField.value===""||numericValue(bandField.value,0,9999)===null)){
-      showToast("Заполни объёмы и готовность. Ноль указывай явно.");return;
-    }
+    const label=exerciseInfo[exercise].short;
+    const checks=[
+      [volume===""||numericValue(volume,0,999999)===null,"Укажи переносимый недельный объём",form.querySelector(`[data-adaptive-reference="${exercise}"]`)],
+      [external===""||numericValue(external,0,999999)===null,"Укажи прогноз дополнительных повторений (0 — только если их точно не будет)",form.querySelector(`[data-adaptive-forecast="${exercise}"]`)],
+      [ready==="","Выбери готовность",form.querySelector(`[data-adaptive-readiness="${exercise}"]`)],
+      [cadence!==""&&numericValue(cadence,1,300)===null,"Проверь цель темпа",form.querySelector(`[data-adaptive-cadence="${exercise}"]`)],
+      [bandField&&(bandField.value===""||numericValue(bandField.value,0,9999)===null),"Укажи отдельный объём с резинкой",bandField]
+    ];
+    const problem=checks.find(entry=>entry[0]);
+    if(problem){invalid(label+": "+problem[1],problem[2]);return;}
     reference[exercise]=Number(volume);forecast[exercise]=Number(external);readiness[exercise]=Number(ready);
     if(cadence!=="")cadenceGoals[exercise]=Number(cadence);
     if(bandField)bandReference[exercise]=Number(bandField.value);
@@ -763,8 +774,8 @@ function showAdaptivePreview(){
   let preview;
   try{preview=previewNextAdaptiveWeek(application,{asOf:localISOString(new Date()),reference,forecast,readiness,bandReference,cadenceGoals,painClearance,
     deloadRequested:document.getElementById("adaptiveDeload").checked});}
-  catch(failure){console.error(failure);showToast("Не удалось рассчитать план. Проверь исходные данные.");return;}
-  if(preview.status!=="preview"){showToast("Недостаточно данных для расчёта.");return;}
+  catch(failure){console.error(failure);invalid("Не удалось рассчитать план. Проверь исходные данные.");return;}
+  if(preview.status!=="preview"){invalid("Недостаточно данных для расчёта.");return;}
   pendingAdaptive=preview;
   const planned=preview.proposal.tasks.map(task=>`<div class="custom-item"><div><strong>${escapeHTML(formatDate(task.date))} · ${exerciseInfo[task.exercise].short}${task.variant==="resisted"?" · "+escapeHTML(bandName(task.exercise,task.bandCode)):""}</strong><small>${task.status==="planned"?task.setTargets.join(" / ")+" повт. · RPE "+task.targetRPE+(task.restSeconds?" · отдых "+task.restSeconds+" сек.":"")+(task.targetCadence?" · "+task.targetCadence+" повт./мин":""):escapeHTML(adaptationReason(task.reason))} · ${escapeHTML(adaptationReason(task.reason))}</small></div></div>`).join("");
   const budgets=exerciseKeys.map(exercise=>{const ceiling=reference[exercise]===0?0:Math.max(reference[exercise]+1,Math.floor(reference[exercise]*1.1+1e-8));const total=preview.proposal.tasks.filter(task=>task.exercise===exercise&&task.variant!=="resisted").reduce((sum,task)=>sum+task.total,0);
