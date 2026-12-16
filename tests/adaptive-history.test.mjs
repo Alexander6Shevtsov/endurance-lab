@@ -208,6 +208,9 @@ test("CrossFit local fatigue and forecast reserve affect only the recorded movem
   assert.equal(result.workload.movements.pushes.allowProgress, true);
   assert.equal(result.report.review.crossfitVolumeUnknown, false);
   assert.deepEqual(result.forecastUnknown, []);
+  assert.deepEqual(result.suggestedForecast, { pulls: 0, pushes: 0, squats: 120 });
+  const exposure = result.report.exposures.squats.find(row => row.week === 1);
+  assert.equal(exposure.combinedComparableTotal, exposure.repetitions + 120);
   const unreserved = previewAdaptiveWeek(application, { ...options, forecastVolume: { pulls: 0, pushes: 0, squats: 0 } });
   const sum = (proposal, exercise) => proposal.tasks.filter(task => task.exercise === exercise).reduce((total, task) => total + task.total, 0);
   assert.ok(sum(result.proposal, "squats") <= 100);
