@@ -28,6 +28,7 @@ const configSource = `export const firebaseConfig = {
 let browser;
 let server;
 let origin;
+let shellCacheProbe = null;
 const errors = [];
 const legacyCommit = "80adaa0a74a71d0be741d95388c53ac24036fa51";
 const versionTwoCommit = "d25dcee";
@@ -42,6 +43,19 @@ before(async () => {
         return;
       }
       const filename = pathname.slice("/endurance-lab/".length) || "index.html";
+      if (shellCacheProbe && filename === "index.html" && new URL(request.url, "http://localhost").searchParams.has("shell-cache-probe")) {
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
+          .end("<!doctype html><title>Offline shell cache probe</title>");
+        return;
+      }
+      if (shellCacheProbe && filename === "src/app.mjs") {
+        shellCacheProbe.requests++;
+        if (shellCacheProbe.priming) {
+          response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "public, max-age=86400" })
+            .end("/* stale-http-cache-probe */");
+          return;
+        }
+      }
       let body;
       if (filename === "src/firebase-config.mjs") {
         body = configSource;
@@ -1584,6 +1598,43 @@ test("CrossFit day recommendations keep the original plan and separate WOD from 
     await page.getByText("Согласованный пропуск", { exact: true }).first().waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally {
+    await context.close();
+  }
+});
+
+test("New service worker shell bypasses stale HTTP cache without removing local training data", { timeout: 45_000 }, async () => {
+  const context = await browser.newContext();
+  shellCacheProbe = { priming: true, requests: 0 };
+  try {
+    const page = await pageFor(context);
+    await page.goto(origin + "?shell-cache-probe");
+    const prime = await page.evaluate(async () => {
+      localStorage.setItem("endurance-shell-test", "training-data");
+      const response = await fetch("./src/app.mjs");
+      return response.text();
+    });
+    assert.equal(prime, "/* stale-http-cache-probe */");
+    shellCacheProbe.priming = false;
+    const cached = await page.evaluate(async () => (await fetch("./src/app.mjs")).text());
+    assert.equal(cached, prime, "The old HTTP-cache response must actually be present");
+    assert.equal(shellCacheProbe.requests, 1);
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register("./sw.js");
+      await navigator.serviceWorker.ready;
+    });
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    const result = await page.evaluate(async () => {
+      const response = await caches.match(new URL("./src/app.mjs", location.href));
+      return {
+        fresh: Boolean(response && (await response.text()).includes("progress-forecast.mjs")),
+        preserved: localStorage.getItem("endurance-shell-test")
+      };
+    });
+    assert.equal(result.fresh, true, "The installed shell must contain the current app module");
+    assert.equal(result.preserved, "training-data");
+    assert.ok(shellCacheProbe.requests >= 2, "Installation must fetch the current app module");
+  } finally {
+    shellCacheProbe = null;
     await context.close();
   }
 });
