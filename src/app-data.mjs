@@ -111,11 +111,18 @@ function task(value) {
   const test = flag(value.test ?? false);
   const sets = integer(value.sets, 1, 100);
   const reps = integer(value.reps, test ? 0 : 1, 9999);
+  const target = integer(value.target ?? (test ? 0 : sets * reps), 0, 99999);
+  const setTargets = value.setTargets === undefined ? undefined : array(value.setTargets, 100, amount => integer(amount, 1, 9999));
+  if (setTargets && (test || setTargets.length !== sets || setTargets[0] !== reps || setTargets.reduce((total, amount) => total + amount, 0) !== target)) invalid();
+  const variant = value.variant === undefined ? undefined : choice(value.variant, value.exercise === "pulls" ? ["strict", "kipping", "butterfly", "assisted"] : ["bodyweight", "resisted"]);
   return {
     taskId: identifier(value.taskId),
     exercise: choice(value.exercise, exerciseKeys),
     sets, reps, test,
-    target: integer(value.target ?? (test ? 0 : sets * reps), 0, 99999),
+    target,
+    ...(setTargets ? { setTargets } : {}),
+    ...(variant !== undefined ? { variant } : {}),
+    ...(value.restSeconds !== undefined ? { restSeconds: integer(value.restSeconds, 0, 3600) } : {}),
     description: text(value.description ?? "", 2500),
     tag: text(value.tag ?? "", 300),
     bandCode: band(value.bandCode ?? "off"),
@@ -161,13 +168,34 @@ function taskValues(source, normalize) {
   return Object.fromEntries(entries.map(([name, value]) => [identifier(name), normalize(value)]));
 }
 
+function taskFeedback(value) {
+  object(value);
+  const clean = {};
+  if (value.actualSets !== undefined) {
+    clean.actualSets = array(value.actualSets, 100, amount => integer(amount, 0, 9999));
+    if (!clean.actualSets.length || clean.actualSets.reduce((total, amount) => total + amount, 0) > 99999) invalid();
+  }
+  if (value.restSeconds !== undefined) clean.restSeconds = integer(value.restSeconds, 0, 3600);
+  if (value.activeSeconds !== undefined) clean.activeSeconds = integer(value.activeSeconds, 1, 86400);
+  if (value.pain !== undefined) clean.pain = flag(value.pain);
+  if (!Object.keys(clean).length) invalid();
+  return clean;
+}
+
 function result(value) {
   object(value);
   const clean = { saved: flag(value.saved) };
   if (value.checks !== undefined) clean.checks = taskValues(value.checks, flag);
   if (value.actual !== undefined) clean.actual = taskValues(value.actual, amount => integer(amount, 0, 99999));
-  if (value.taskExertions !== undefined) clean.taskExertions = taskValues(value.taskExertions, amount => integer(amount, 5, 10));
-  if (value.exertion !== undefined) clean.exertion = integer(value.exertion, 5, 10);
+  if (value.taskExertions !== undefined) clean.taskExertions = taskValues(value.taskExertions, amount => integer(amount, 1, 10));
+  if (value.taskFeedback !== undefined) {
+    clean.taskFeedback = taskValues(value.taskFeedback, taskFeedback);
+    for (const [taskId, feedback] of Object.entries(clean.taskFeedback)) {
+      if (!clean.saved || clean.checks?.[taskId] !== true || !Number.isInteger(clean.actual?.[taskId])) invalid();
+      if (feedback.actualSets && feedback.actualSets.reduce((total, amount) => total + amount, 0) !== clean.actual[taskId]) invalid();
+    }
+  }
+  if (value.exertion !== undefined) clean.exertion = integer(value.exertion, 1, 10);
   if (value.pain !== undefined) clean.pain = flag(value.pain);
   if (value.notes !== undefined) clean.notes = text(value.notes, 1000);
   if (value.updatedAt !== undefined) clean.updatedAt = timestamp(value.updatedAt);
@@ -284,8 +312,13 @@ function validateRelationships(application) {
     const [weekIndex, dayIndex] = name.split("-").map(Number);
     const dayInfo = application.plans[weekIndex].days.find(item => item.index === dayIndex);
     const taskIds = new Set(dayInfo.tasks.map(item => item.taskId));
-    for (const values of [entry.checks, entry.actual, entry.taskExertions]) {
+    for (const values of [entry.checks, entry.actual, entry.taskExertions, entry.taskFeedback]) {
       if (values && !Object.keys(values).every(taskId => taskIds.has(taskId))) invalid();
+    }
+    for (const task of dayInfo.tasks) {
+      const feedback = entry.taskFeedback?.[task.taskId];
+      if (feedback && (!entry.saved || entry.checks?.[task.taskId] !== true || !Number.isInteger(entry.actual?.[task.taskId]))) invalid();
+      if (feedback?.actualSets && (feedback.actualSets.length !== task.sets || feedback.actualSets.reduce((total, amount) => total + amount, 0) !== entry.actual[task.taskId])) invalid();
     }
   }
   for (const name of Object.keys(application.customSessions)) checkedDayKey(name, weeks);
