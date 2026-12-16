@@ -212,9 +212,13 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         firebase = initializeFirebase();
         firebase.watchUser(person => { void changeUser(person); }, failure => {
           changing = false;
-          if (!authResolved && !accountPresent) selectScope(null);
-          else if (!authResolved) restoreBlocked = true;
-          updateStatus({ type: accountPresent ? "restoring" : "local" });
+          if (!authResolved) {
+            if (!accountPresent) {
+              authResolved = true;
+              selectScope(null);
+            } else restoreBlocked = true;
+            updateStatus({ type: accountPresent ? "restoring" : "local" });
+          }
           setMessage(describeError(failure), true);
         });
         onFirebaseReady();
@@ -224,7 +228,10 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         firebaseFailed = true;
         changing = false;
         if (!accountPresent) {
-          selectScope(null);
+          if (!authResolved) {
+            authResolved = true;
+            selectScope(null);
+          }
           updateStatus({ type: "local" });
         } else {
           restoreBlocked = true;
