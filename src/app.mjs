@@ -1,5 +1,7 @@
 import { addDays, bandOptions, clamp, dateFromISO, daysInfo, escapeHTML, exerciseInfo, exerciseKeys, formatDate, getWeekdayEntry, localISOString, makeChronologicalDays, numericValue, validISODate, weekdayIndex, weekdayName } from "./shared.mjs";
 import { createTraining } from "./training.mjs";
+import { previewRemainingWeek, applyRemainingWeek } from "./adaptive-replan.mjs";
+import { inspectTrainingHistory } from "./adaptive-history.mjs";
 import { initialApplication } from "./initial.mjs";
 import { backupForExport, backupLimit, validateBackup } from "./app-data.mjs";
 import { guestBackupSource, loadGuest, saveGuest, StoreChangedError } from "./local-store.mjs";
@@ -12,6 +14,7 @@ const dialogHost = document.getElementById("dialogHost");
 const backupFile = document.getElementById("backupFile");
 let toastHandle;
 let pendingConfirmation = null;
+let pendingReplan = null;
 
 
 let application = initialApplication();
@@ -146,6 +149,7 @@ function showToast(message){
 }
 function closeDialog(){
   pendingConfirmation=null;
+  pendingReplan=null;
   dialogHost.innerHTML="";
   account?.wake();
 }
@@ -394,6 +398,7 @@ function renderDashboard(){
   ${renderMetricCards()}
   <div class="week-layout"><section class="weekly-panel"><div class="week-panel-heading"><h3>Твоя неделя</h3><span class="week-counter">${plan.testWeek?"Контрольные подходы":plan.deloadWeek?"Снижение нагрузки":`${summary.required} профильных занятия`}</span></div><div class="day-list">${plan.days.map(entry=>renderDayChip(plan,entry)).join("")}</div>${renderDayDetail(plan,dayInfo)}</section>${renderInsight(plan)}</div>
   ${!plan.testWeek&&!plan.deloadWeek?`<div class="info-box" style="margin-top:14px"><strong>Силовой день:</strong> ${strengthSummary}. RPE 7–8; повышение резинки только после двух успешных тренировок на верхней границе диапазона. Силовая работа <strong>заменяет</strong> аналогичные упражнения WOD.</div>`:""}
+  ${last&&!plan.testWeek&&plan.days.some(day=>day.date>localISOString(new Date())&&day.tasks.length)?`<section class="chart-panel next-week-panel"><div><h3>Корректировка текущей недели</h3><p class="light-note">Учитывай дополнительную нагрузку и восстановление. Только будущие дни без записей.</p></div><button type="button" class="secondary-button" data-action="replan-week">Пересчитать остаток недели</button></section>`:""}
   ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">${summary.finished<summary.required?"Не все занятия отмечены: следующая нагрузка станет легче.":"Повторы, RPE, CrossFit и дополнительные упражнения будут учтены."}</p></div><button type="button" class="primary-button" data-action="generate-next">Сформировать неделю ${plan.weekNumber+1} ↗</button></section>`:""}
   <details class="history-collapse"><summary>История и график прогресса</summary>${renderLongHistory()}${renderChart()}</details>
   <div class="toolbar"><button class="ghost-button small-button" data-action="export-backup">↓ Резервная копия</button><button class="ghost-button small-button" data-action="import-backup">↑ Импорт</button><button class="ghost-button small-button" data-action="print-plan">⎙ Печать</button><button class="ghost-button small-button" data-action="reset-all">Сбросить программу</button></div>
@@ -644,6 +649,48 @@ async function removeCustomExercise(entryId){
   if (!await persistApplication()) return;
   renderApplication();showToast("Упражнение удалено.");
 }
+function openReplanDialog(){
+  if(draftIsDirty){showToast("Сначала сохрани редактируемую тренировку.");return;}
+  if(syncSession&&syncSession.status().type!=="synced"){showToast("Сначала дождись синхронизации аккаунта.");return;}
+  const plan=application.plans.at(-1);
+  if(!plan||application.viewWeek!==plan.index||plan.testWeek)return;
+  const report=inspectTrainingHistory(application,{week:plan.index});
+  pendingReplan=null;
+  dialogHost.innerHTML=`<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">АДАПТАЦИЯ</div><h2 id="dialogTitle">Пересчитать будущие тренировки</h2><p>Сегодня, прошедшие даты и любые дни с записями останутся неизменными. Внутри недели можно только облегчить назначенные задания.</p><form id="replanForm" novalidate><p>Подтверди переносимый общий объём за обычную неделю. История с резинками и неполными данными не считается точным ориентиром.</p>${exerciseKeys.map(exercise=>{const suggestion=report.exposures[exercise][0]?.combinedComparableTotal;return `<div class="custom-section"><h4>${exerciseInfo[exercise].short}</h4><div class="set-feedback-grid"><label class="set-feedback-field">Подтверждённый недельный объём<input data-replan-reference="${exercise}" type="number" min="0" max="999999" step="1" value="${suggestion??""}" placeholder="Укажи повторы"></label><label class="set-feedback-field">Резерв дополнительных повторов<input data-replan-external="${exercise}" type="number" min="0" max="999999" step="1" placeholder="0 — точно не будет"></label><label class="set-feedback-field">Готовность сейчас<select data-replan-readiness="${exercise}"><option value="">Выбери</option><option value="1">Обычная</option><option value="0.9">Умеренная усталость</option><option value="0.75">Сильная усталость</option><option value="0.5">Нужно восстановление</option></select></label></div></div>`;}).join("")}<p class="light-note">В резерв включи ожидаемые дополнительные повторения CrossFit и своих тренировок, а также возможный недоучтённый объём прошлых дней. Не включай повторно уже записанные дополнительные повторения.</p><label class="pain-label"><input id="replanAcknowledged" type="checkbox"> Я проверил указанные объёмы и резерв.</label><div class="form-actions"><button type="button" class="ghost-button" data-action="close-dialog">Отмена</button><button type="button" class="primary-button" data-action="preview-replan">Предпросмотр</button></div></form></div></div>`;
+}
+function showReplanPreview(){
+  const form=document.getElementById("replanForm");
+  if(!form||!document.getElementById("replanAcknowledged")?.checked){showToast("Подтверди исходные объёмы и резерв.");return;}
+  const confirmedReferenceVolume={},remainingExternalVolume={},readiness={};
+  for(const exercise of exerciseKeys){
+    const reference=form.querySelector(`[data-replan-reference="${exercise}"]`).value;
+    const external=form.querySelector(`[data-replan-external="${exercise}"]`).value;
+    const ready=form.querySelector(`[data-replan-readiness="${exercise}"]`).value;
+    if(reference===""||external===""||ready===""||numericValue(reference,0,999999)===null||numericValue(external,0,999999)===null){showToast("Заполни все объёмы и готовность. Ноль указывай явно.");return;}
+    confirmedReferenceVolume[exercise]=Number(reference);
+    remainingExternalVolume[exercise]=Number(external);
+    readiness[exercise]=Number(ready);
+  }
+  const preview=previewRemainingWeek(application,{asOf:localISOString(new Date()),confirmedReferenceVolume,remainingExternalVolume,readiness});
+  if(preview.status!=="preview"){showToast(preview.status==="unchanged"?"План уже соответствует выбранной корректировке.":"Нет будущих заданий для перерасчёта.");return;}
+  pendingReplan=preview;
+  const summaries=exerciseKeys.map(exercise=>{const summary=preview.summaries[exercise];return `<div class="custom-section"><h4>${exerciseInfo[exercise].short}</h4><p>Лимит: ${summary.ceiling} · Учтено: ${summary.spent} · Резерв: ${summary.external} · Остаток плана: ${summary.scheduled}</p>${summary.unknownCurrent?'<p class="light-note">Есть неполные записи. Для неизвестных профильных результатов учтён план или больший введённый факт. Это не точное измерение.</p>':""}${summary.incompatible?'<p class="light-note">Нагрузка с резинками или неподдерживаемая техника: автоматическая дозировка этого движения не выполняется.</p>':""}${summary.pain?'<p class="light-note">Отмечена боль: будущие задания этого движения сняты. Не выполняй провоцирующие движения.</p>':""}${summary.overBudget?'<p class="light-note">Указанный лимит превышен уже выполненной или сохраняемой нагрузкой. Не добавляй нагрузку без проверки.</p>':""}</div>`;}).join("");
+  const changes=preview.changes.map(change=>`<div class="custom-item"><div><strong>${escapeHTML(formatDate(change.date))} · ${exerciseInfo[change.exercise].short}</strong><small>${change.before} → ${change.after} повт. ${change.reason==="pain-review"?" · Боль":change.after===0?" · Отложено":""}</small></div></div>`).join("");
+  dialogHost.innerHTML=`<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">ПРЕДПРОСМОТР</div><h2 id="dialogTitle">Проверить изменения</h2><p>Защищённых дней: ${preview.lockedDates.length}. Изменения ещё не сохранены.</p>${summaries}<div class="custom-list">${changes}</div><div class="form-actions"><button type="button" class="ghost-button" data-action="close-dialog">Отмена</button><button type="button" class="primary-button" data-action="apply-replan">Применить изменения</button></div></div></div>`;
+}
+async function confirmReplan(){
+  const preview=pendingReplan;
+  if(!preview)return;
+  if(draftIsDirty||syncSession&&syncSession.status().type!=="synced"){closeDialog();showToast("Данные изменились или ещё синхронизируются. Повтори расчёт.");return;}
+  let updated;
+  try{updated=applyRemainingWeek(application,preview,localISOString(new Date()));}
+  catch(failure){closeDialog();showToast(failure.message);return;}
+  application=updated;
+  if(!await persistApplication({requireCurrent:true})){closeDialog();return;}
+  closeDialog();
+  renderApplication();
+  showToast("Будущие задания обновлены. История сохранена.");
+}
 async function generateNextWeek(){
   if(application.plans.length>=64){showToast("Лимит 64 недель. Экспортируй историю и начни новый цикл.");return;}
   const previous=application.plans[application.plans.length-1];
@@ -807,6 +854,9 @@ async function handleAction(button){
   if(action==="remove-custom"){return removeCustomExercise(button.dataset.customId);}
   if(action==="save-recovery"){return saveRecovery();}
   if(action==="generate-next"){return generateNextWeek();}
+  if(action==="replan-week"){return openReplanDialog();}
+  if(action==="preview-replan"){return showReplanPreview();}
+  if(action==="apply-replan"){return confirmReplan();}
   if(action==="edit-maxima"){renderEditMaxima();return;}
   if(action==="save-maxima"){return saveUpdatedMaxima();}
   if(action==="confirm-pending"){return runConfirmedAction();}
