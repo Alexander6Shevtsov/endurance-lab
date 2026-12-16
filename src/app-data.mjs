@@ -133,6 +133,27 @@ function task(value) {
   };
 }
 
+function adaptiveMetadata(value) {
+  object(value);
+  const movementMap = (source, normalize, required = true) => {
+    object(source);
+    if (Object.keys(source).some(exercise => !exerciseKeys.includes(exercise))) invalid();
+    if (required && exerciseKeys.some(exercise => !Object.hasOwn(source, exercise))) invalid();
+    return Object.fromEntries(Object.entries(source).map(([exercise, entry]) => [exercise, normalize(entry)]));
+  };
+  return {
+    reference: movementMap(value.reference, amount => integer(amount, 0, 999999)),
+    forecast: movementMap(value.forecast, amount => integer(amount, 0, 999999)),
+    readiness: movementMap(value.readiness, amount => number(amount, .5, 1)),
+    cadenceGoals: movementMap(value.cadenceGoals ?? {}, amount => integer(amount, 1, 300), false),
+    bandReference: movementMap(value.bandReference ?? {}, amount => integer(amount, 0, 9999), false),
+    painClearance: movementMap(value.painClearance ?? {}, events => array(events, 3000, event => {
+      object(event);
+      return { key: text(event.key, 250), fingerprint: text(event.fingerprint, 32000) };
+    }), false)
+  };
+}
+
 function plan(value) {
   object(value);
   const index = integer(value.index, 0, 63);
@@ -154,6 +175,7 @@ function plan(value) {
   if (days.length !== 7) invalid();
   return {
     index, weekNumber: integer(value.weekNumber ?? index + 1, index + 1, index + 1), startDate,
+    ...(value.engine !== undefined ? { engine: choice(value.engine, ["adaptive-v2"]), adaptation: adaptiveMetadata(value.adaptation) } : {}),
     maxima: exerciseNumbers(value.maxima, 1),
     adjustment: number(value.adjustment, 0.1, 5),
     rationale: text(value.rationale ?? "", 2500),
