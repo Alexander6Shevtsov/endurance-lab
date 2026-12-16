@@ -1452,6 +1452,22 @@ test("Adaptive activation creates a new week after explicit calibration and sync
     await second.locator("#adaptiveForm").waitFor();
     assert.equal(await second.locator('[data-adaptive-reference="pulls"]').inputValue(), "150");
     await action(second, "close-dialog").click();
+    await trainingDay(page);
+    const check = page.locator("[data-task-check]").first();
+    const actual = page.locator("[data-task-actual]").first();
+    await check.check();
+    assert.equal(await actual.inputValue(), "", "Adaptive tasks must not invent actual repetitions");
+    await page.locator("#sessionExertion").selectOption("7");
+    await action(page, "save-session").click();
+    await page.getByText(/^Введи число повторений:/).waitFor();
+    assert.deepEqual((await getRecords()).results, before.results);
+    await saveResult(page, "Explicit adaptive result", "0");
+    await until(page, "#syncStatus", "synced");
+    const recorded = (await getRecords()).results;
+    assert.equal(recorded.length, before.results.length + 1);
+    const explicit = recorded.find(entry => entry.notes === "Explicit adaptive result");
+    assert.ok(explicit);
+    assert.ok(Object.values(explicit.actual).every(amount => amount === 0));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally {
     await first.close();
