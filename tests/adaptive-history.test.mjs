@@ -279,3 +279,29 @@ test("Workload assessment separates systemic fatigue, explicit recovery and unre
   assert.equal(result.workload.movements.squats.readiness, .9);
   assert.ok(Object.values(result.workload.movements).every(movement => !movement.allowProgress));
 });
+
+
+test("Continuous effort and prescribed pacing survive record round trips without inventing legacy evidence", () => {
+  const application = fixture();
+  const day = application.plans[0].days.find(entry => entry.role === "long");
+  const task = day.tasks.find(entry => entry.exercise === "squats");
+  task.variant = "bodyweight";
+  task.targetCadence = 34;
+  const key = `0-${day.index}`;
+  const log = application.logs[key];
+  log.taskExertions = { [task.taskId]: 5 };
+  log.taskFeedback = { [task.taskId]: { actualSets: [task.target], activeSeconds: 100, uninterrupted: false } };
+  const restored = fromRecords(exportRecords(validateBackup(application)));
+  const report = inspectTrainingHistory(restored);
+  const row = report.history.find(entry => entry.key.endsWith("/" + task.taskId));
+  assert.equal(row.plannedCadence, 34);
+  assert.equal(row.uninterrupted, false);
+  assert.equal(row.status, "partial");
+  assert.equal(row.activeSeconds, 100);
+  assert.ok(report.history.some(entry => entry.exercise === "pushes" && !Object.hasOwn(entry, "uninterrupted")));
+  assert.throws(() => validateBackup({ ...application, logs: { ...application.logs, [key]: {
+    ...log, taskFeedback: { [task.taskId]: { uninterrupted: "yes" } }
+  } } }));
+  task.targetCadence = 301;
+  assert.throws(() => validateBackup(application));
+});
