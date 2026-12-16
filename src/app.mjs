@@ -789,7 +789,7 @@ backupFile.addEventListener("change",event=>{
   void importBackup(event.target.files[0]);
   backupFile.value="";
 });
-selectScope(null);
+selectScope(null, true);
 const offlineWorker = "serviceWorker" in navigator
   ? navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => null)
   : Promise.resolve(null);
