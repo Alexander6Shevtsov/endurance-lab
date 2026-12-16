@@ -5,6 +5,7 @@ import { createTraining } from "../src/training.mjs";
 import { canonicalJSON, exportRecords, fromRecords, validateBackup } from "../src/app-data.mjs";
 import { inspectTrainingHistory } from "../src/adaptive-history.mjs";
 import { previewNextAdaptiveWeek, applyNextAdaptiveWeek } from "../src/adaptive-next-week.mjs";
+import { addDays } from "../src/shared.mjs";
 
 function fixture({ bands = false, weeks = 1, crossfitDays = [] } = {}) {
   const application = initialApplication();
@@ -186,4 +187,65 @@ test("Interrupted and painful maximum attempts do not replace verified maxima", 
   assert.deepEqual(training.currentMaxima(), { pulls: 25, pushes: 36, squats: 100 });
   assert.deepEqual(training.maximumHistory().at(-1).maxima, { pulls: 25, pushes: 36, squats: 100 });
   assert.equal(training.summaryForWeek(7).sessionsWithPain, 1);
+});
+
+
+test("Integrated adaptive calendar and persistence: 384 weeks across six trajectories", () => {
+  let totalWeeks = 0;
+  for (const crossfitDays of [[], [1, 3, 5], [0, 1, 2, 4, 6]]) {
+    for (const bands of [false, true]) {
+      let application = fixture({ bands, crossfitDays });
+      totalWeeks++;
+      for (let week = 1; week < 64; week++) {
+        const previous = application.plans.at(-1);
+        const asOf = addDays(previous.startDate, 7);
+        const input = options(application, {
+          asOf,
+          reference: { pulls: 100, pushes: 150, squats: 300 },
+          forecast: { pulls: 10, pushes: 20, squats: 40 },
+          readiness: week % 7 === 0 ? { pulls: .75, pushes: .5, squats: 1 } : { pulls: 1, pushes: 1, squats: 1 },
+          bandReference: { pushes: week % 11 === 0 ? 0 : 30, squats: 40 },
+          cadenceGoals: { squats: 45 }
+        });
+        if (week % 9 === 0) {
+          input.painClearance = inspectTrainingHistory(application).painEvents;
+        }
+        const preview = previewNextAdaptiveWeek(application, input);
+        assert.equal(preview.status, "preview");
+        assert.equal(preview.plan.startDate, asOf);
+        assert.equal(preview.plan.engine, "adaptive-v2");
+        assert.ok(preview.plan.days.filter(day => day.tasks.length).length <= (crossfitDays.length >= 4 ? 2 : 3));
+        for (const exercise of ["pulls", "pushes", "squats"]) {
+          const tasks = tasksOf(preview, exercise);
+          const unresisted = tasks.filter(task => task.variant !== "resisted");
+          const resisted = tasks.filter(task => task.variant === "resisted");
+          assert.ok(unresisted.reduce((sum, task) => sum + task.target, 0) + input.forecast[exercise] <= Math.floor(input.reference[exercise] * 1.1 + 1e-8));
+          if (resisted.length) assert.ok(bands && resisted.every(task => task.bandCode === application.settings.bands[exercise]));
+          for (const task of tasks) {
+            assert.equal(task.setTargets.length, task.sets);
+            assert.equal(task.setTargets.reduce((sum, count) => sum + count, 0), task.target);
+            assert.ok(task.setTargets.every(count => Number.isSafeInteger(count) && count > 0));
+          }
+        }
+        const before = canonicalJSON(exportRecords(application));
+        const next = applyNextAdaptiveWeek(application, preview, asOf);
+        assert.equal(canonicalJSON(exportRecords(application)), before);
+        assert.deepEqual(next.plans.slice(0, -1), application.plans);
+        assert.deepEqual(next.logs, application.logs);
+        assert.deepEqual(next.customSessions, application.customSessions);
+        application = next;
+        recordWeek(application, application.plans.at(-1), week % 5 === 0 ? 9 : 5);
+        if (week % 13 === 0) {
+          const day = application.plans.at(-1).days.find(entry => entry.tasks.some(task => task.exercise === "squats"));
+          if (day) {
+            const task = day.tasks.find(entry => entry.exercise === "squats");
+            application.logs[`${week}-${day.index}`].taskFeedback[task.taskId].pain = true;
+          }
+        }
+        totalWeeks++;
+      }
+      assert.equal(previewNextAdaptiveWeek(application, options(application)).status, "unavailable");
+    }
+  }
+  assert.equal(totalWeeks, 384);
 });
