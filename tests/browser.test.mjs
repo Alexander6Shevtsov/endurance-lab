@@ -1474,3 +1474,70 @@ test("Adaptive activation creates a new week after explicit calibration and sync
     await peer.close();
   }
 });
+
+
+test("CrossFit day recommendations keep the original plan and separate WOD from profile results", { timeout: 45000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  try {
+    const page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "local");
+    const seeded = await page.evaluate(async () => {
+      const { initialApplication } = await import("./src/initial.mjs");
+      const { createTraining } = await import("./src/training.mjs");
+      const { previewNextAdaptiveWeek, applyNextAdaptiveWeek } = await import("./src/adaptive-next-week.mjs");
+      const application = initialApplication();
+      application.settings.startDate = "2026-03-02";
+      application.settings.bandsEnabled = false;
+      application.baseline = { pulls: 25, pushes: 36, squats: 80 };
+      application.strictPulls = 20;
+      const previous = createTraining(() => application).generateWeek(0);
+      application.plans.push(previous);
+      for (const day of previous.days.filter(entry => entry.crossfit)) {
+        application.logs[`0-${day.index}`] = { saved: true, checks: {}, actual: {}, crossfit: { completed: false } };
+      }
+      const input = { asOf: "2026-03-09", reference: { pulls: 150, pushes: 200, squats: 400 },
+        forecast: { pulls: 0, pushes: 0, squats: 0 }, readiness: { pulls: 1, pushes: 1, squats: 1 } };
+      const next = applyNextAdaptiveWeek(application, previewNextAdaptiveWeek(application, input), input.asOf);
+      const day = next.plans.at(-1).days.find(entry => entry.crossfit && entry.tasks.length);
+      next.selectedDay = day.index;
+      const serialized = JSON.stringify({ ...next, version: 2 });
+      localStorage.setItem("endurance_lab_personal_plan_v2", serialized);
+      return { serialized, day: day.index, taskId: day.tasks.find(task => task.exercise === "pushes").taskId };
+    });
+    await page.reload();
+    await action(page, "advise-crossfit-day").waitFor();
+    await page.locator('[data-wod-overlap="pulls"]').selectOption("after");
+    await page.locator('[data-wod-overlap="pushes"]').selectOption("before");
+    await page.locator('[data-wod-overlap="squats"]').selectOption("after");
+    await action(page, "advise-crossfit-day").click();
+    await page.locator("#crossfitDayAdvice").getByText("После CrossFit заполни фактические данные WOD", { exact: true }).first().waitFor();
+    await page.locator(`[data-task-check="${seeded.taskId}"]`).check();
+    await page.locator(`[data-task-actual="${seeded.taskId}"]`).fill("15");
+    await page.locator("details").filter({ has: page.getByText("Фактическая нагрузка CrossFit", { exact: true }) }).locator("summary").click();
+    await page.locator("#wodState").selectOption("completed");
+    await page.locator("#wodRPE").selectOption("7");
+    for (const [exercise, repetitions, effort] of [["pulls", "20", "5"], ["pushes", "0", "0"], ["squats", "40", "9"]]) {
+      await page.locator(`[data-wod-reps="${exercise}"]`).fill(repetitions);
+      await page.locator(`[data-wod-effort="${exercise}"]`).selectOption(effort);
+    }
+    await action(page, "advise-crossfit-day-after").click();
+    const advice = page.locator("#crossfitDayAdviceAfter");
+    await advice.getByText("Результат уже введён — не пересчитываем", { exact: true }).waitFor();
+    await advice.getByText("Высокое усилие — отложи профильную работу", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v2")), seeded.serialized);
+    await page.locator("#sessionExertion").selectOption("7");
+    await action(page, "save-session").click();
+    await page.waitForFunction(original => localStorage.getItem("endurance_lab_personal_plan_v2") !== original, seeded.serialized);
+    const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v2")));
+    const original = JSON.parse(seeded.serialized);
+    assert.deepEqual(saved.plans, original.plans);
+    const result = saved.logs[`1-${seeded.day}`];
+    assert.equal(result.actual[seeded.taskId], 15);
+    assert.equal(result.crossfit.movements.pulls.repetitions, 20);
+    assert.equal(result.crossfit.movements.squats.repetitions, 40);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await context.close();
+  }
+});
