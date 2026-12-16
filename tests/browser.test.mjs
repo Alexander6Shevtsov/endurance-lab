@@ -1514,7 +1514,7 @@ test("CrossFit day recommendations keep the original plan and separate WOD from 
       next.selectedDay = day.index;
       const serialized = JSON.stringify({ ...next, version: 3 });
       localStorage.setItem("endurance_lab_personal_plan_v3", serialized);
-      return { serialized, day: day.index, taskId: day.tasks.find(task => task.exercise === "pushes").taskId };
+      return { serialized, day: day.index, taskId: day.tasks.find(task => task.exercise === "pushes").taskId, pullsId: day.tasks.find(task => task.exercise === "pulls").taskId, squatsId: day.tasks.find(task => task.exercise === "squats").taskId };
     });
     await page.reload();
     await action(page, "advise-crossfit-day").waitFor();
@@ -1523,6 +1523,7 @@ test("CrossFit day recommendations keep the original plan and separate WOD from 
     await page.locator('[data-wod-overlap="squats"]').selectOption("after");
     await action(page, "advise-crossfit-day").click();
     await page.locator("#crossfitDayAdvice").getByText("После CrossFit заполни фактические данные WOD", { exact: true }).first().waitFor();
+    await page.locator(`#crossfitDayAdvice [data-action="confirm-day-prescription"][data-task-id="${seeded.taskId}"]`).click();
     await page.locator(`[data-task-check="${seeded.taskId}"]`).check();
     await page.locator(`[data-task-actual="${seeded.taskId}"]`).fill("15");
     await page.locator("details").filter({ has: page.getByText("Фактическая нагрузка CrossFit", { exact: true }) }).locator("summary").click();
@@ -1534,8 +1535,13 @@ test("CrossFit day recommendations keep the original plan and separate WOD from 
     }
     await action(page, "advise-crossfit-day-after").click();
     const advice = page.locator("#crossfitDayAdviceAfter");
-    await advice.getByText("Результат уже введён — не пересчитываем", { exact: true }).waitFor();
+    await advice.getByText("Задание уже принято", { exact: true }).waitFor();
     await advice.getByText("Высокое усилие — отложи профильную работу", { exact: true }).waitFor();
+    await advice.locator(`[data-action="confirm-day-prescription"][data-task-id="${seeded.pullsId}"]`).click();
+    await advice.locator(`[data-action="confirm-day-prescription"][data-task-id="${seeded.squatsId}"]`).click();
+    const pulls = page.locator(`[data-task-check="${seeded.pullsId}"]`).locator("..");
+    await pulls.locator("[data-task-check]").check();
+    await pulls.locator("[data-task-actual]").fill(await pulls.locator("[data-task-actual]").getAttribute("placeholder"));
     assert.equal(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")), seeded.serialized);
     await page.locator("#sessionExertion").selectOption("7");
     await action(page, "save-session").click();
@@ -1547,6 +1553,13 @@ test("CrossFit day recommendations keep the original plan and separate WOD from 
     assert.equal(result.actual[seeded.taskId], 15);
     assert.equal(result.crossfit.movements.pulls.repetitions, 20);
     assert.equal(result.crossfit.movements.squats.repetitions, 40);
+    assert.equal(result.taskFeedback[seeded.taskId].dayPrescription.phase, "before");
+    assert.equal(result.taskFeedback[seeded.pullsId].dayPrescription.phase, "after");
+    assert.equal(result.taskFeedback[seeded.pullsId].dayPrescription.reason, "reduced");
+    assert.equal(result.taskFeedback[seeded.squatsId].dayPrescription.phase, "pause");
+    assert.equal(result.actual[seeded.squatsId], 0);
+    await page.reload();
+    await page.getByText("Согласованный пропуск", { exact: true }).first().waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally {
     await context.close();
