@@ -1380,3 +1380,78 @@ test("Remaining-week preview is read only until confirmation and preserves recor
     await context.close();
   }
 });
+
+
+test("Adaptive activation creates a new week after explicit calibration and syncs without changing historical records", { timeout: 75000 }, async () => {
+  const first = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  const peer = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const page = await pageFor(first);
+    const second = await pageFor(peer);
+    const email = `adaptive-${crypto.randomUUID()}@example.test`;
+    const password = "SyntheticTest123";
+    await page.goto(origin);
+    await verifiedAccount(page, email, password);
+    await action(page, "navigate", '[data-index="1"]').click();
+    const start = await page.evaluate(async () => {
+      const { localISOString, addDays } = await import("./src/shared.mjs");
+      return addDays(localISOString(new Date()), -7);
+    });
+    await page.locator("#goalStartDate").fill(start);
+    await action(page, "continue-to-maxima").click();
+    await page.locator("#baseline_pulls").fill("25");
+    await page.locator("#baseline_pushes").fill("36");
+    await page.locator("#baseline_squats").fill("80");
+    await page.locator("#baseline_strictPulls").fill("20");
+    await action(page, "calculate-first-week").click();
+    await action(page, "generate-next").waitFor();
+    await trainingDay(page);
+    await saveResult(page, "Historical result", "15");
+    await until(page, "#syncStatus", "synced");
+    const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+    const prefix = `/users/${owner.localId}`;
+    const manifestPath = `${prefix}/profile/current`;
+    const getRecords = async () => {
+      const manifest = await (await firestoreFetch(owner.idToken, manifestPath)).json();
+      const program = `${prefix}/programs/${manifest.fields.program.stringValue}`;
+      const plans = await (await firestoreFetch(owner.idToken, `${program}/plans`)).json();
+      const results = await (await firestoreFetch(owner.idToken, `${program}/results`)).json();
+      return { plans: plans.documents.map(document => JSON.parse(document.fields.payload.stringValue)), results: results.documents.map(document => JSON.parse(document.fields.payload.stringValue)) };
+    };
+    const before = await getRecords();
+    await action(page, "activate-adaptive").click();
+    for (const exercise of ["pulls", "pushes", "squats"]) {
+      await page.locator(`[data-adaptive-reference="${exercise}"]`).fill("150");
+      await page.locator(`[data-adaptive-forecast="${exercise}"]`).fill("0");
+      await page.locator(`[data-adaptive-readiness="${exercise}"]`).selectOption("1");
+      const band = page.locator(`[data-adaptive-band="${exercise}"]`);
+      if (await band.count()) await band.fill("30");
+    }
+    await page.locator("#adaptiveAcknowledged").check();
+    await action(page, "preview-adaptive").click();
+    await action(page, "apply-adaptive").waitFor();
+    assert.deepEqual(await getRecords(), before);
+    await action(page, "apply-adaptive").click();
+    await action(page, "activate-adaptive").waitFor({ state: "detached" });
+    await until(page, "#syncStatus", "synced");
+    const after = await getRecords();
+    assert.equal(after.plans.length, 2);
+    assert.deepEqual(after.plans.find(plan => plan.index === 0), before.plans[0]);
+    assert.deepEqual(after.results, before.results);
+    const plan = after.plans.find(entry => entry.index === 1);
+    assert.equal(plan.engine, "adaptive-v2");
+    assert.ok(plan.days.flatMap(day => day.tasks).some(task => task.variant === "strict"));
+    await second.goto(origin);
+    await signIn(second, email, password);
+    await action(second, "next-view-week").click();
+    await second.getByText("Engine 2.0", { exact: true }).waitFor();
+    await action(second, "generate-next").click();
+    await second.locator("#adaptiveForm").waitFor();
+    assert.equal(await second.locator('[data-adaptive-reference="pulls"]').inputValue(), "150");
+    await action(second, "close-dialog").click();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await first.close();
+    await peer.close();
+  }
+});
