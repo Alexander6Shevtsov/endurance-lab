@@ -30,7 +30,7 @@ jobs:
           distribution: temurin
           java-version: '25'
       - name: Unit tests
-        run: node --test tests/data.test.mjs tests/sync.test.mjs tests/cloud-cleanup.test.mjs
+        run: node --test tests/data.test.mjs tests/sync.test.mjs tests/cloud-cleanup.test.mjs tests/adaptive-training.test.mjs
       - name: Compare 384 training weeks with main
         env:
           PREVIOUS_MAIN: ${{ github.event.before }}
