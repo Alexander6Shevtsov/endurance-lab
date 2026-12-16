@@ -1,6 +1,7 @@
 import { validateBackup } from "./app-data.mjs";
 import { createTraining } from "./training.mjs";
 import { prescribeWeek } from "./adaptive-training.mjs";
+import { assessWorkload } from "./adaptive-workload.mjs";
 
 const exercises = ["pulls", "pushes", "squats"];
 const workRoles = ["strength", "density", "long"];
@@ -37,7 +38,7 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
   };
 }
 
-function exposureFor(rows, additional, exercise, week) {
+function exposureFor(rows, additional, crossfit, exercise, week) {
   const planned = rows.filter(row => row.exercise === exercise && row.week === week);
   const extras = additional.filter(row => row.exercise === exercise && row.week === week);
   if (!planned.length || planned.some(row => row.weekType !== "work")) return null;
@@ -46,7 +47,10 @@ function exposureFor(rows, additional, exercise, week) {
     extras.some(row => row.bandCode !== "off");
   const extraReps = extras.reduce((total, row) => total + row.repetitions, 0);
   const repetitions = planned.reduce((total, row) => total + (row.actualTotal ?? 0), 0);
-  return { week, repetitions, unknown, resisted, extraReps,
+  const wod = crossfit.filter(row => row.week === week && row.completed !== false);
+  const crossfitReps = wod.reduce((total, row) => total + (row.movements?.[exercise]?.repetitions ?? 0), 0);
+  const crossfitUnknown = wod.some(row => row.completed !== true || !Number.isInteger(row.movements?.[exercise]?.repetitions));
+  return { week, repetitions, unknown, resisted, extraReps, crossfitReps, crossfitUnknown,
     eligible: unknown === 0 && !resisted && extraReps === 0 };
 }
 
@@ -71,16 +75,20 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
           rpe: entry.exertion, pain: entry.pain });
       }
       if (day.crossfit) {
+        const feedback = log?.crossfit;
+        const legacyCompleted = day.kind === "crossfit" && log?.saved === true;
         crossfit.push({ week: plan.index, day: day.index,
           recordedDayRPE: log?.saved ? log.exertion ?? null : null,
           rpeScope: day.kind === "crossfit" ? "crossfit-day" : "profile-session",
-          movementVolumeKnown: false });
+          completed: feedback?.completed ?? (legacyCompleted ? true : null),
+          ...(feedback?.completed ? feedback : legacyCompleted && !feedback ? { rpe: log.exertion, pain: log.pain === true } : {}),
+          movementVolumeKnown: feedback?.completed === false || (feedback?.completed === true && exercises.every(exercise => Number.isInteger(feedback.movements?.[exercise]?.repetitions))) });
       }
     }
   }
   const exposures = Object.fromEntries(exercises.map(exercise => [exercise,
     Array.from({ length: Math.min(upcoming, 4) }, (_, offset) => upcoming - 1 - offset)
-      .map(previous => exposureFor(history, additional, exercise, previous)).filter(Boolean)
+      .map(previous => exposureFor(history, additional, crossfit, exercise, previous)).filter(Boolean)
   ]));
   const referenceCandidates = {};
   for (const exercise of exercises) {
@@ -89,7 +97,8 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
   }
   const painMovements = exercises.filter(exercise =>
     history.some(row => row.exercise === exercise && row.pain) ||
-    additional.some(row => row.pain && (row.exercise === exercise || row.exercise === "other")));
+    additional.some(row => row.pain && (row.exercise === exercise || row.exercise === "other")) ||
+    crossfit.some(row => row.completed !== false && (row.pain || row.movements?.[exercise]?.pain)));
   const adaptationHistory = history.filter(row => row.role && row.variant !== "unknown" &&
     row.variant !== "resisted" && row.variant !== "assisted");
   for (const exercise of painMovements) {
@@ -100,12 +109,13 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
     week: upcoming, maxima: training.currentMaxima(upcoming), strictPulls: application.strictPulls,
     technique: application.settings.technique, crossfitSessions: application.settings.crossfitDays.length,
     history, adaptationHistory, additional, crossfit, exposures, referenceCandidates, painMovements,
+    workload: assessWorkload({ week: upcoming, history, additional, crossfit }),
     review: {
       unknownTaskCount: history.filter(row => row.status === "unknown").length,
       aggregateOnlyCount: history.filter(row => Object.hasOwn(row, "actualTotal") && !Object.hasOwn(row, "actualSets")).length,
       missingExerciseRPECount: history.filter(row => Object.hasOwn(row, "actualTotal") && !Object.hasOwn(row, "rpe")).length,
       unknownPullTechniqueCount: history.filter(row => row.variant === "unknown").length,
-      crossfitVolumeUnknown: crossfit.length > 0 || application.settings.crossfitDays.length > 0,
+      crossfitVolumeUnknown: crossfit.some(row => !row.movementVolumeKnown),
       bandWorkNotComparable: history.some(row => row.variant === "resisted") ||
         additional.some(row => row.bandCode !== "off")
     }
@@ -113,14 +123,20 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
 }
 
 export function previewAdaptiveWeek(source, { confirmedReferenceVolume = {}, readiness = {},
-  painCleared = {}, legacyTechnique, deload = false } = {}) {
+  painCleared = {}, legacyTechnique, deload = false, forecastVolume = {} } = {}) {
   const report = inspectTrainingHistory(source, { legacyTechnique });
   const missingReferences = exercises.filter(exercise => !Object.hasOwn(confirmedReferenceVolume, exercise));
   if (missingReferences.length) return { status: "needs-calibration", missingReferences, report, proposal: null };
+  const workload = assessWorkload({ week: report.week, history: report.history, additional: report.additional, crossfit: report.crossfit, recovery: readiness });
+  const calculatedReadiness = Object.fromEntries(exercises.map(exercise => [exercise, workload.movements[exercise].readiness]));
+  const allowProgress = Object.fromEntries(exercises.map(exercise => [exercise, workload.movements[exercise].allowProgress]));
+  const forecastUnknown = report.crossfitSessions > 0 ? exercises.filter(exercise => !Object.hasOwn(forecastVolume, exercise)) : [];
+  for (const exercise of forecastUnknown) allowProgress[exercise] = false;
   const proposal = prescribeWeek({
     maxima: report.maxima, strictPulls: report.strictPulls, technique: report.technique,
     week: report.week, history: report.adaptationHistory, crossfitSessions: report.crossfitSessions,
-    readiness, deload, painCleared, referenceVolume: confirmedReferenceVolume
+    readiness: calculatedReadiness, allowProgress, deload, painCleared,
+    referenceVolume: confirmedReferenceVolume, reservedVolume: forecastVolume
   });
-  return { status: "preview-only", missingReferences, report, proposal };
+  return { status: "preview-only", missingReferences, report, proposal, workload, forecastUnknown };
 }
