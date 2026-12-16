@@ -1,0 +1,119 @@
+import { validateBackup } from "./app-data.mjs";
+import { createTraining } from "./training.mjs";
+import { prescribeWeek } from "./adaptive-training.mjs";
+
+const exercises = ["pulls", "pushes", "squats"];
+const workRoles = ["strength", "density", "long"];
+const techniques = ["strict", "kipping", "butterfly"];
+
+function reportedTask(plan, day, task, log, legacyTechnique) {
+  const role = workRoles.includes(day.role) ? day.role : null;
+  const variant = task.exercise === "pulls"
+    ? task.taskId === "strength_strict" ? "strict" : legacyTechnique ?? "unknown"
+    : task.strengthBand || task.bandCode !== "off" ? "resisted" : "bodyweight";
+  const setTargets = task.test ? [] : Array.from({ length: task.sets }, () => task.reps);
+  const target = setTargets.reduce((total, amount) => total + amount, 0);
+  const checked = log?.saved === true && log.checks?.[task.taskId] === true;
+  const observed = log?.actual?.[task.taskId];
+  const known = checked && Number.isSafeInteger(observed) && observed >= 0;
+  const skipped = log?.saved === true && log.checks?.[task.taskId] === false && observed === 0;
+  const status = known ? observed >= target ? "completed" : "partial" : skipped ? "skipped" : "unknown";
+  const rpe = log?.saved && known ? log.taskExertions?.[task.taskId] : undefined;
+  return {
+    key: `${plan.index}-${day.index}/${task.taskId}`,
+    week: plan.index, day: day.index, exercise: task.exercise, variant, role,
+    weekType: plan.testWeek ? "test" : plan.deloadWeek ? "deload" : "work",
+    setTargets, status,
+    ...(known ? { actualTotal: observed } : {}),
+    ...(Number.isInteger(rpe) ? { rpe } : {}),
+    pain: log?.saved === true && log.pain === true,
+    sessionRPE: log?.saved ? log.exertion ?? null : null
+  };
+}
+
+function exposureFor(rows, additional, exercise, week) {
+  const planned = rows.filter(row => row.exercise === exercise && row.week === week);
+  const extras = additional.filter(row => row.exercise === exercise && row.week === week);
+  if (!planned.length || planned.some(row => row.weekType !== "work")) return null;
+  const unknown = planned.filter(row => row.status === "unknown").length;
+  const resisted = planned.some(row => row.variant === "resisted") ||
+    extras.some(row => row.bandCode !== "off");
+  const extraReps = extras.reduce((total, row) => total + row.repetitions, 0);
+  const repetitions = planned.reduce((total, row) => total + (row.actualTotal ?? 0), 0);
+  return { week, repetitions, unknown, resisted, extraReps,
+    eligible: unknown === 0 && !resisted && extraReps === 0 };
+}
+
+export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
+  const application = validateBackup(source);
+  const upcoming = week ?? application.plans.length;
+  if (!Number.isSafeInteger(upcoming) || upcoming < 0 || upcoming > application.plans.length ||
+      (legacyTechnique !== undefined && !techniques.includes(legacyTechnique))) {
+    throw new RangeError("Invalid history selection");
+  }
+  const history = [];
+  const additional = [];
+  const crossfit = [];
+  for (const plan of application.plans.slice(0, upcoming)) {
+    for (const day of plan.days) {
+      const key = `${plan.index}-${day.index}`;
+      const log = application.logs[key];
+      for (const task of day.tasks) history.push(reportedTask(plan, day, task, log, legacyTechnique));
+      for (const entry of application.customSessions[key] ?? []) {
+        additional.push({ key: `${key}/${entry.id}`, week: plan.index, day: day.index,
+          exercise: entry.exercise, bandCode: entry.bandCode, repetitions: entry.sets * entry.reps,
+          rpe: entry.exertion, pain: entry.pain });
+      }
+      if (day.crossfit) {
+        crossfit.push({ week: plan.index, day: day.index,
+          sessionRPE: log?.saved ? log.exertion ?? null : null,
+          movementVolumeKnown: false });
+      }
+    }
+  }
+  const exposures = Object.fromEntries(exercises.map(exercise => [exercise,
+    Array.from({ length: Math.min(upcoming, 4) }, (_, offset) => upcoming - 1 - offset)
+      .map(previous => exposureFor(history, additional, exercise, previous)).filter(Boolean)
+  ]));
+  const referenceCandidates = {};
+  for (const exercise of exercises) {
+    const latest = exposures[exercise][0];
+    if (latest?.eligible && latest.repetitions > 0) referenceCandidates[exercise] = latest.repetitions;
+  }
+  const painMovements = exercises.filter(exercise =>
+    history.some(row => row.exercise === exercise && row.pain) ||
+    additional.some(row => row.pain && (row.exercise === exercise || row.exercise === "other")));
+  const adaptationHistory = history.filter(row => row.role && row.variant !== "unknown" &&
+    row.variant !== "resisted" && row.status !== "unknown");
+  for (const exercise of painMovements) {
+    adaptationHistory.push({ exercise, week: Math.max(0, upcoming - 1), pain: true });
+  }
+  const training = createTraining(() => application);
+  return {
+    week: upcoming, maxima: training.currentMaxima(upcoming), strictPulls: application.strictPulls,
+    technique: application.settings.technique, crossfitSessions: application.settings.crossfitDays.length,
+    history, adaptationHistory, additional, crossfit, exposures, referenceCandidates, painMovements,
+    review: {
+      unknownTaskCount: history.filter(row => row.status === "unknown").length,
+      aggregateOnlyCount: history.filter(row => Object.hasOwn(row, "actualTotal")).length,
+      missingExerciseRPECount: history.filter(row => Object.hasOwn(row, "actualTotal") && !Object.hasOwn(row, "rpe")).length,
+      unknownPullTechniqueCount: history.filter(row => row.variant === "unknown").length,
+      crossfitVolumeUnknown: crossfit.length > 0 || application.settings.crossfitDays.length > 0,
+      bandWorkNotComparable: history.some(row => row.variant === "resisted") ||
+        additional.some(row => row.bandCode !== "off")
+    }
+  };
+}
+
+export function previewAdaptiveWeek(source, { confirmedReferenceVolume = {}, readiness = {},
+  painCleared = {}, legacyTechnique, deload = false } = {}) {
+  const report = inspectTrainingHistory(source, { legacyTechnique });
+  const missingReferences = exercises.filter(exercise => !Object.hasOwn(confirmedReferenceVolume, exercise));
+  if (missingReferences.length) return { status: "needs-calibration", missingReferences, report, proposal: null };
+  const proposal = prescribeWeek({
+    maxima: report.maxima, strictPulls: report.strictPulls, technique: report.technique,
+    week: report.week, history: report.adaptationHistory, crossfitSessions: report.crossfitSessions,
+    readiness, deload, painCleared, referenceVolume: confirmedReferenceVolume
+  });
+  return { status: "preview-only", missingReferences, report, proposal };
+}
