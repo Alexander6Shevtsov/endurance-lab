@@ -99,6 +99,14 @@ Pain clearance records exact event keys and fingerprints. A new or edited painfu
 
 Adaptive metadata is included in the validated plan record. Creation uses the guarded synchronization and stale-preview checks. Tests cover activation, workload budgets, bands, clearance, calendar behavior, backup/record round trips and cross-device sync. The existing legacy training generator remains available for the legacy path and its exact 384-week regression comparison. Final CI, manual Safari/iPhone checks and practical calibration are required before production release.
 
+## Final audit and release validation
+
+Adaptive tasks require explicit actual repetitions: checking a task does not fill the planned count. Zero is a valid recorded result. Legacy aggregate entry behavior remains compatible. Explicitly interrupted or movement-painful historical maximum attempts are excluded from maximum progression; legacy attempts with no continuity evidence retain the original behavior. Session summaries also recognize movement-level and CrossFit pain. Prescriptions display the actual target RPE and chosen band, and the next-week preview warns when external forecast alone exceeds the bodyweight reference ceiling.
+
+The Google emulator test waits for both presence and readiness of its authentication control, avoiding a null DOM dereference without bypassing the actual sign-in or corruption checks. A full integration trajectory test exercises 384 program weeks (six legacy initial weeks followed by 378 adaptive weeks), including schedule selection, separate resistance budgets, history preservation, varying fatigue, deload, pain, clearance, and the 64-week limit. These simulations do not predict physiological gains.
+
+Before production release, use an isolated test account and a verified JSON backup. On Mac and iPhone Safari, check activation and cancellation, existing-week preservation, per-set and zero-repetition input, explicit continuity and RPE, CrossFit details, band selection, pain pauses and clearance, current-week reduction, reload/offline persistence, cross-device synchronization and conflict recovery. Do not migrate the real training account merely to test the release. The repository branch remains a draft until the latest CI and these manual checks have passed; the live site is not changed by branch commits.
+
 ## Before integration
 
 1. Inspect and normalize actual legacy training history; do not infer missing set splits or exercise RPE from session RPE. Keep existing plans and data unchanged. Confirm reference volume, handling of unverified maxima, and transition calibration.
