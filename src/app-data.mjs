@@ -182,6 +182,29 @@ function taskFeedback(value) {
   return clean;
 }
 
+function crossfitFeedback(value) {
+  object(value);
+  const completed = flag(value.completed);
+  if (!completed) return { completed };
+  const clean = { completed, rpe: integer(value.rpe, 1, 10) };
+  if (value.minutes !== undefined) clean.minutes = integer(value.minutes, 1, 300);
+  if (value.pain !== undefined) clean.pain = flag(value.pain);
+  if (value.movements !== undefined) {
+    const movements = Object.entries(object(value.movements));
+    if (movements.some(([exercise]) => !exerciseKeys.includes(exercise))) invalid();
+    clean.movements = Object.fromEntries(movements.map(([exercise, raw]) => {
+      object(raw);
+      const movement = {};
+      if (raw.repetitions !== undefined) movement.repetitions = integer(raw.repetitions, 0, 99999);
+      if (raw.effort !== undefined) movement.effort = integer(raw.effort, 0, 10);
+      if (raw.pain !== undefined) movement.pain = flag(raw.pain);
+      if (!Object.keys(movement).length) invalid();
+      return [exercise, movement];
+    }));
+  }
+  return clean;
+}
+
 function result(value) {
   object(value);
   const clean = { saved: flag(value.saved) };
@@ -195,6 +218,7 @@ function result(value) {
       if (feedback.actualSets && feedback.actualSets.reduce((total, amount) => total + amount, 0) !== clean.actual[taskId]) invalid();
     }
   }
+  if (value.crossfit !== undefined) clean.crossfit = crossfitFeedback(value.crossfit);
   if (value.exertion !== undefined) clean.exertion = integer(value.exertion, 1, 10);
   if (value.pain !== undefined) clean.pain = flag(value.pain);
   if (value.notes !== undefined) clean.notes = text(value.notes, 1000);
@@ -311,6 +335,7 @@ function validateRelationships(application) {
     checkedDayKey(name, weeks);
     const [weekIndex, dayIndex] = name.split("-").map(Number);
     const dayInfo = application.plans[weekIndex].days.find(item => item.index === dayIndex);
+    if (entry.crossfit && !dayInfo.crossfit) invalid();
     const taskIds = new Set(dayInfo.tasks.map(item => item.taskId));
     for (const values of [entry.checks, entry.actual, entry.taskExertions, entry.taskFeedback]) {
       if (values && !Object.keys(values).every(taskId => taskIds.has(taskId))) invalid();
