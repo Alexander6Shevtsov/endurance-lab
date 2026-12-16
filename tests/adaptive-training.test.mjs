@@ -147,3 +147,91 @@ test("Simulation: 384 weeks across six synthetic training trajectories", () => {
     }
   }
 });
+
+
+test("Rest progression holds repetitions constant and requires repeated verified easy sets", () => {
+  const prior = { exercise: "pulls", variant: "strict", role: "strength", setTargets: [12, 12, 12] };
+  const observations = [0, 1].map(week => completed(prior, week, 5, {
+    uninterrupted: true, plannedRestSeconds: 150, restSeconds: 150
+  }));
+  const next = strictTask({ history: observations });
+  assert.equal(next.total, 36);
+  assert.equal(next.restSeconds, 135);
+  assert.equal(next.pacingReason, "shorter-rest");
+  const missing = strictTask({ history: observations.map(row => ({ ...row, restSeconds: undefined })) });
+  assert.equal(missing.restSeconds, 150);
+  const atFloor = strictTask({ history: observations.map(row => ({ ...row, plannedRestSeconds: 90, restSeconds: 90 })) });
+  assert.equal(atFloor.restSeconds, 90);
+  const difficult = strictTask({ history: [observations[0], { ...observations[1], rpe: 9 }] });
+  assert.ok(difficult.total < 36);
+  assert.equal(difficult.restSeconds, 165);
+});
+
+test("Repetition growth never simultaneously shortens rest", () => {
+  const prior = { exercise: "pulls", variant: "strict", role: "strength", setTargets: [8, 8, 8] };
+  const history = [0, 1].map(week => completed(prior, week, 3, {
+    uninterrupted: true, plannedRestSeconds: 150, restSeconds: 150
+  }));
+  const next = strictTask({ history });
+  assert.ok(next.total > 24);
+  assert.equal(next.restSeconds, 150);
+  assert.equal(next.pacingReason, "hold");
+});
+
+const squatLong = overrides => prescribeTask({
+  exercise: "squats", variant: "bodyweight", role: "long", maximum: 80, week: 2, ...overrides
+});
+const longPrior = { exercise: "squats", variant: "bodyweight", role: "long", setTargets: [68] };
+const timedLong = (week, extra = {}) => completed(longPrior, week, 5, {
+  uninterrupted: true, activeSeconds: 120, ...extra
+});
+
+test("Cadence calibration requires explicit goal and two continuous timed sets", () => {
+  const history = [timedLong(0), timedLong(1)];
+  assert.equal(squatLong({ history }).targetCadence, null);
+  const calibrated = squatLong({ history, cadenceGoal: 45 });
+  assert.equal(calibrated.targetCadence, 34);
+  assert.equal(calibrated.total, 68);
+  assert.equal(calibrated.estimatedActiveSeconds, 120);
+  assert.equal(calibrated.pacingReason, "cadence-calibration");
+  assert.equal(squatLong({ history: [timedLong(1)], cadenceGoal: 45 }).targetCadence, null);
+  assert.equal(squatLong({ history: [timedLong(0), timedLong(1, { uninterrupted: undefined })], cadenceGoal: 45 }).targetCadence, null);
+  assert.equal(squatLong({ history: [timedLong(0), timedLong(1, { actualSets: undefined, actualTotal: 68 })], cadenceGoal: 45 }).targetCadence, null);
+});
+
+test("Cadence grows only after matching continuous work; fatigue and missed cadence ease it", () => {
+  const history = [0, 1].map(week => timedLong(week, { plannedCadence: 34 }));
+  const faster = squatLong({ history, cadenceGoal: 45 });
+  assert.equal(faster.targetCadence, 35);
+  assert.equal(faster.total, 68);
+  assert.equal(faster.pacingReason, "faster-cadence");
+  assert.equal(squatLong({ history, cadenceGoal: 34 }).targetCadence, 34);
+  const slower = squatLong({ history: [history[0], timedLong(1, { plannedCadence: 34, activeSeconds: 150 })], cadenceGoal: 45 });
+  assert.equal(slower.targetCadence, 27);
+  assert.equal(slower.total, 68);
+  const tired = squatLong({ history, readiness: .75, cadenceGoal: 45 });
+  assert.equal(tired.targetCadence, 30);
+  assert.equal(tired.total, 51);
+  assert.equal(tired.pacingReason, "recovery");
+  assert.equal(squatLong({ history, allowProgress: false, cadenceGoal: 45 }).targetCadence, 34);
+});
+
+test("Interrupted long set is not a successful continuous effort; unknown continuity prevents growth", () => {
+  const prior = { ...longPrior, setTargets: [40] };
+  const history = [0, 1].map(week => completed(prior, week, 3));
+  assert.equal(squatLong({ history }).total, 40);
+  const continuous = history.map(row => ({ ...row, uninterrupted: true }));
+  assert.equal(squatLong({ history: continuous }).total, 44);
+  const interrupted = squatLong({ history: [continuous[0], { ...continuous[1], uninterrupted: false }] });
+  assert.equal(interrupted.total, 36);
+  assert.equal(interrupted.reason, "underperformance-or-high-effort");
+});
+
+test("Weekly volume reservation recalculates estimated active time after allocation", () => {
+  const history = [0, 1].map(week => timedLong(week, { plannedCadence: 34 }));
+  const plan = prescribeWeek({ ...input, week: 2, history, cadenceGoals: { squats: 45 },
+    referenceVolume: { squats: 100 }, reservedVolume: { squats: 80 } });
+  const task = taskFor(plan, "squats", "long");
+  assert.ok(task.total < 68);
+  assert.equal(task.estimatedActiveSeconds, Math.ceil(task.total * 60 / task.targetCadence));
+});
