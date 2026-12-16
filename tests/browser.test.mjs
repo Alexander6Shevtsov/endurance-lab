@@ -282,7 +282,7 @@ test("Локальная программа, тренировки, JSON, моб�
 test("Auth и Firestore на двух устройствах, миграция, конфликты, офлайн и правила", { timeout: 160_000 }, async () => {
   const firstDevice = await browser.newContext();
   const secondDevice = await browser.newContext({ serviceWorkers: "block", viewport: { width: 390, height: 840 } });
-  const first = await pageFor(firstDevice);
+  let first = await pageFor(firstDevice);
   const second = await pageFor(secondDevice);
   const suffix = Date.now();
   const email = `athlete-${suffix}@example.test`;
@@ -320,7 +320,9 @@ test("Auth и Firestore на двух устройствах, миграция, 
   await until(first, "#syncStatus", "offline");
   await trainingDay(first);
   await saveResult(first, "Офлайн версия", "22");
-  await first.reload();
+  await first.close();
+  first = await pageFor(firstDevice);
+  await first.goto(origin);
   await until(first, "#syncStatus", "offline");
   await trainingDay(first);
   await until(first, "#sessionNotes", "Офлайн версия");
