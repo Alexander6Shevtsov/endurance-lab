@@ -279,12 +279,12 @@ function showCrossfitDayAdvice(after=false){
     if(value!==undefined&&value!==""&&numericValue(value,0,99999)!==null&&
       (Number(value)>0||mainContent.querySelector(`[data-task-check="${task.taskId}"]`)?.checked))recorded[task.taskId]=Number(value);
   }
-  const advice=adviseCrossfitDay(application,{week:plan.index,day:dayInfo.index,overlap,crossfit,recorded});
+  const advice=adviseCrossfitDay(application,{week:plan.index,day:dayInfo.index,overlap,crossfit,recorded,accepted:dailyPrescriptions});
   if(!advice)return;
   dailyAdvice=advice;
   const reasons={"recorded":"Результат уже введён — не пересчитываем","pain":"Боль: не выполняй движение","choose-overlap":"Укажи наличие нагрузки в WOD","await-wod":"После CrossFit заполни фактические данные WOD","unknown-wod":"Укажи повторы и локальную нагрузку CrossFit; неизвестное не считаем нулём","high-effort":"Высокое усилие — отложи профильную работу","resistance-review":"Сопротивление или ассистированная техника: требуется отдельная оценка","budget":"Доступный недельный бюджет исчерпан","reduced":"Объём уменьшен с учётом нагрузки, неопределённости и бюджета","hold":"Исходный объём в пределах бюджета"};
   const phases={"before":"До CrossFit","after":"После CrossFit","pause":"Отложить","review":"Уточнить","recorded":"Уже записано"};
-  output.innerHTML=`<div class="custom-list">${advice.map(entry=>`<div class="custom-item"><div><strong>${exerciseInfo[entry.exercise].short} · ${phases[entry.phase]}</strong><small>${entry.setTargets.length?"Исходно "+entry.original.join(" / ")+" → "+entry.setTargets.join(" / ")+" повт. · ":""}${reasons[entry.reason]}</small></div>${["hold","reduced","budget","pain","high-effort"].includes(entry.reason)&&!dailyPrescriptions[entry.taskId]?`<button type="button" class="secondary-button small-button" data-action="confirm-day-prescription" data-task-id="${entry.taskId}">${entry.phase==="pause"?"Подтвердить пропуск":"Принять задание"}</button>`:""}</div>`).join("")}</div>`;
+  output.innerHTML=`<div class="custom-list">${advice.map(entry=>`<div class="custom-item"><div><strong>${exerciseInfo[entry.exercise].short} · ${phases[entry.phase]}</strong><small>${entry.setTargets.length?"Исходно "+entry.original.join(" / ")+" → "+entry.setTargets.join(" / ")+" повт. · ":""}${dailyPrescriptions[entry.taskId]&&entry.reason==="recorded"?"Задание уже принято":reasons[entry.reason]}</small></div>${["hold","reduced","budget","pain","high-effort"].includes(entry.reason)&&!dailyPrescriptions[entry.taskId]?`<button type="button" class="secondary-button small-button" data-action="confirm-day-prescription" data-task-id="${entry.taskId}">${entry.phase==="pause"?"Подтвердить пропуск":"Принять задание"}</button>`:""}</div>`).join("")}</div>`;
 }
 function updateDayPrescriptionFields(task,prescription){
   const row=mainContent.querySelector(`[data-task-check="${task.taskId}"]`)?.closest(".task-row");
@@ -323,9 +323,7 @@ function confirmDayPrescription(taskId){
     row.querySelector("[data-task-actual]").value="0";
   }
   dailyAdvice=[];
-  for(const output of mainContent.querySelectorAll("#crossfitDayAdvice,#crossfitDayAdviceAfter")){
-    if(output.childElementCount)output.textContent="Задание принято. Обнови рекомендации для остальных упражнений.";
-  }
+  showCrossfitDayAdvice(Boolean(document.getElementById("wodState")?.value));
 }
 function renderTrainingSession(plan,dayInfo){
   const saved=getWeekLog(plan.index,dayInfo.index);
@@ -655,6 +653,7 @@ async function saveTrainingSession(){
   const notes=String(document.getElementById("sessionNotes")?.value||"").slice(0,1000);
   let crossfit;
   try{crossfit=readCrossfitFeedback(dayInfo);}catch(failure){showToast(failure.message);return;}
+  if(Object.values(dailyPrescriptions).some(entry=>entry.phase==="after")&&!crossfit){showToast("Для задания после CrossFit сохрани статус и нагрузку WOD.");return;}
   const applySession=async()=>{
     application.logs[`${plan.index}-${dayInfo.index}`]={saved:true,checks,actual,taskExertions,...(crossfit?{crossfit}:{}),...(Object.keys(taskFeedback).length?{taskFeedback}:{}),exertion,pain,notes,updatedAt:new Date().toISOString()};
     if (!await persistApplication()) return;
