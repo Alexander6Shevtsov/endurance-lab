@@ -98,7 +98,7 @@ export function prescribeTask({ exercise, variant, role, maximum, week, history 
       }
       reason = "underperformance-or-high-effort";
     } else if (!deload && readiness === 1 && comparable.length >= 2 &&
-               comparable.at(-2).week >= week - 4 && easy(latest) && easy(comparable.at(-2))) {
+               comparable.at(-2).week < latest.week && comparable.at(-2).week >= week - 4 && easy(latest) && easy(comparable.at(-2))) {
       const previous = comparable.at(-2);
       const detailed = performance.detailed && measured(previous).detailed;
       const multiplier = detailed && latest.rpe <= 4 && previous.rpe <= 4 ? 1.10 : 1.05;
