@@ -33,6 +33,16 @@ The percentages refer to a consecutive-repetition maximum, not a percentage of o
 - Reported pain pauses the affected exercise until explicitly cleared. Unknown or very low maximum, and a recorded zero-rep attempt, require reassessment rather than forced exercise.
 - Optional referenceVolume is a verified comparable work-week exposure in repetitions, excluding deload weeks; cap the total proposal at 110% (one-repetition rounding exception), not a claim that this increase is safe for every athlete. Pull-up variants share this crude exposure budget without sharing strength progression. A zero reference produces deferred work, not a forced return. Additional CrossFit exercise volume and resistance load require separate accounting before production integration.
 
+## Legacy history adapter
+
+`inspectTrainingHistory` validates a copy of the existing backup and reports prescribed roles, reported totals, separate session and exercise RPE, missing feedback, extra exercises, CrossFit exposure and candidate weekly volume. It does not invent actual set splits, fill missing totals with targets, or treat a global session RPE as movement RPE. A marked task with a reported total is self-reported evidence, not proof of correct technique or individual set completion. A recorded zero with an unchecked task is treated as a skip; positive unchecked totals require review.
+
+The historical pull-up technique is not stored per task; strict strength work is identified by its explicit prescription except for assisted calibration. The caller must explicitly confirm the legacy goal technique before other pull-up records inform technique-specific progression. Missing recent comparable feedback remains in history so it cannot be bypassed to promote based on older easy work. Pain without a movement identifier is attributed conservatively to all exercises prescribed for that session; unidentified extra-exercise pain requires review of all three movements.
+
+Reference candidates are recent reported unresisted work-week totals with complete recorded feedback, excluding weeks with mixed resistance or additional movement work; they are incomplete if CrossFit contributed unknown repetitions. They are never automatically accepted. `previewAdaptiveWeek` requires explicit reference volumes for all three movements and returns only a non-persisted proposal. Confirmed volumes must reflect comparable tolerable workload; the cap is not a physiological guarantee. The adapter exposes CrossFit day RPE separately from the profile-session RPE when the two cannot be distinguished.
+
+Eight history adapter tests exercise the real legacy generator, manual maxima, missing and contradictory logs, pain, extra work, read-only JSON and Firestore record round trips, and duplicate-feedback protection. No production schema or UI changes yet.
+
 ## Before integration
 
 1. Inspect and normalize actual legacy training history; do not infer missing set splits or exercise RPE from session RPE. Keep existing plans and data unchanged. Confirm reference volume, handling of unverified maxima, and transition calibration.
