@@ -62,6 +62,7 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
       const original = task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
       const result = (phase, reason, setTargets = []) => ({ taskId: task.taskId, exercise, phase, reason, original, setTargets, total: sum(setTargets) });
       if (currentLog?.checks?.[task.taskId] === true || Object.hasOwn(recorded, task.taskId) || Object.hasOwn(accepted, task.taskId)) { advice.push(result("recorded", "recorded")); continue; }
+      if (!comparable(task)) { advice.push(result("review", "resistance-review")); continue; }
       if (pain || currentPain) { advice.push(result("pause", "pain")); continue; }
       if (overlap[exercise] !== true && overlap[exercise] !== false) { advice.push(result("review", "choose-overlap")); continue; }
       const after = overlap[exercise] || currentWod?.completed === true;
@@ -69,7 +70,6 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
       if (currentWod?.completed === true && (!validEffort(currentWod.rpe) || currentWod.rpe === 0 || !validEffort(movement?.effort) || !validReps(movement?.repetitions))) { advice.push(result("review", "unknown-wod")); continue; }
       const effort = currentWod?.completed === true ? movement.effort : 0;
       if (effort >= 9 || currentWod?.completed === true && currentWod.rpe >= 9) { advice.push(result("pause", "high-effort")); continue; }
-      if (!comparable(task)) { advice.push(result("review", "resistance-review")); continue; }
       const factor = Math.min(unclearEarlier ? .75 : 1, effort >= 7 ? .5 : effort >= 5 ? .75 : 1, currentWod?.completed === true && currentWod.rpe >= 8 ? .75 : 1);
       const targets = targetsFor(task, factor, budget);
       budget -= sum(targets);
