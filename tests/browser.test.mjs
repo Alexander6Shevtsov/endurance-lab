@@ -1254,3 +1254,60 @@ test("Local upgrade preserves the account queue and isolates new guest backups f
     await context.close();
   }
 });
+
+
+test("CrossFit workload remains separate from profile repetitions and syncs across devices", { timeout: 75000 }, async () => {
+  const first = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  const peer = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const page = await pageFor(first);
+    const second = await pageFor(peer);
+    const email = `wod-${crypto.randomUUID()}@example.test`;
+    const password = "SyntheticTest123";
+    await page.goto(origin);
+    await verifiedAccount(page, email, password);
+    await preparePlan(page);
+    let combinedIndex;
+    for (const chip of await page.locator(".day-chip").all()) {
+      await selectDay(page, chip);
+      if (await page.locator("#sessionNotes").isVisible() && await page.locator("#wodRPE").count()) {
+        combinedIndex = await chip.getAttribute("data-index");
+        break;
+      }
+    }
+    assert.ok(combinedIndex !== undefined);
+    await page.locator("details").filter({ has: page.locator("#wodState") }).locator("summary").click();
+    await page.locator("#wodState").selectOption("completed");
+    await page.locator("#wodRPE").selectOption("7");
+    await page.locator("#wodMinutes").fill("45");
+    await page.locator('[data-wod-reps="pulls"]').fill("0");
+    await page.locator('[data-wod-effort="pulls"]').selectOption("0");
+    await page.locator('[data-wod-reps="squats"]').fill("120");
+    await page.locator('[data-wod-effort="squats"]').selectOption("9");
+    await saveResult(page, "Independent workload", "13");
+    await until(page, "#syncStatus", "synced");
+    await second.goto(origin);
+    await signIn(second, email, password);
+    await selectDay(second, second.locator(`.day-chip[data-index="${combinedIndex}"]`));
+    await until(second, "#sessionNotes", "Independent workload");
+    await until(second, "#wodMinutes", "45");
+    await until(second, "#wodRPE", "7");
+    await until(second, '[data-wod-reps="pulls"]', "0");
+    await until(second, '[data-wod-reps="pushes"]', "");
+    await until(second, '[data-wod-reps="squats"]', "120");
+    await until(second, '[data-wod-effort="squats"]', "9");
+    assert.equal(await second.locator("[data-task-actual]").first().inputValue(), "13");
+    const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+    const path = `/users/${owner.localId}`;
+    const manifest = await (await firestoreFetch(owner.idToken, `${path}/profile/current`)).json();
+    const results = await (await firestoreFetch(owner.idToken, `${path}/programs/${manifest.fields.program.stringValue}/results`)).json();
+    const result = JSON.parse(results.documents[0].fields.payload.stringValue);
+    assert.deepEqual(result.crossfit, { completed: true, rpe: 7, minutes: 45, pain: false,
+      movements: { pulls: { repetitions: 0, effort: 0 }, squats: { repetitions: 120, effort: 9 } } });
+    assert.equal(Object.values(result.actual).reduce((total, amount) => total + amount, 0), 13);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await first.close();
+    await peer.close();
+  }
+});
