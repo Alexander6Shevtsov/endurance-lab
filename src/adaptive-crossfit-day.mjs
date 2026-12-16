@@ -62,8 +62,11 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
       const original = task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
       const result = (phase, reason, setTargets = []) => ({ taskId: task.taskId, exercise, phase, reason, original, setTargets, total: sum(setTargets) });
       if (currentLog?.checks?.[task.taskId] === true || Object.hasOwn(recorded, task.taskId) || Object.hasOwn(accepted, task.taskId)) { advice.push(result("recorded", "recorded")); continue; }
+      if (pain || currentPain) {
+        advice.push(comparable(task) ? result("pause", "pain") : result("pause", "resistance-pain"));
+        continue;
+      }
       if (!comparable(task)) { advice.push(result("review", "resistance-review")); continue; }
-      if (pain || currentPain) { advice.push(result("pause", "pain")); continue; }
       if (overlap[exercise] !== true && overlap[exercise] !== false) { advice.push(result("review", "choose-overlap")); continue; }
       const after = overlap[exercise] || currentWod?.completed === true;
       if (after && currentWod?.completed !== true && currentWod?.completed !== false) { advice.push(result("after", "await-wod")); continue; }
