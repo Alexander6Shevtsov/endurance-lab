@@ -162,12 +162,12 @@ function capExerciseVolume(tasks, previousVolume, reservedVolume = 0) {
 }
 
 export function prescribeWeek({ maxima, strictPulls = 0, technique = "strict", week, history = [], crossfitSessions = 0,
-  readiness = {}, deload = false, painCleared = {}, referenceVolume = {}, allowProgress = {}, reservedVolume = {}, cadenceGoals = {} }) {
+  readiness = {}, deload = false, painCleared = {}, referenceVolume = {}, allowProgress = {}, reservedVolume = {}, cadenceGoals = {}, omitStrengthFor = [] }) {
   if (!maxima || !["strict", "kipping", "butterfly"].includes(technique) ||
       !Number.isInteger(crossfitSessions) || crossfitSessions < 0 || crossfitSessions > 7) throw new RangeError("Invalid week input");
   const roles = crossfitSessions >= 4 ? ["strength", "long"] : ["strength", "density", "long"];
   const tasks = exerciseNames.flatMap(exercise => {
-    const prescribed = roles.map(role => {
+    const prescribed = roles.filter(role => role !== "strength" || !omitStrengthFor.includes(exercise)).map(role => {
       const variant = exercise === "pulls" ? (role === "strength" ? "strict" : technique) : "bodyweight";
       const maximum = exercise === "pulls" && variant === "strict" && technique !== "strict" ? strictPulls : maxima[exercise];
       return prescribeTask({ exercise, variant, role, maximum, week, history,
