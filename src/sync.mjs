@@ -87,7 +87,7 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
 
   function status() {
     if (error) return { type: "error", error };
-    if (conflict) return { type: "conflict", whole: conflict.whole };
+    if (conflict) return { type: "conflict", whole: conflict.whole, ...(conflict.guarded ? { guarded: true } : {}) };
     if (!enabled) return { type: "verify" };
     if (!navigator.onLine || connectionTimedOut || (seenHead && !online)) return { type: "offline" };
     if (!seenHead || running || needsWrite(state) || headRevision(latestHead) > headRevision(state.head)) return { type: "pending" };
@@ -220,7 +220,12 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
         const localReplacement = current.program !== (acknowledged ? acknowledged.source : previousProgram);
         const localChanges = hasChanges(difference(base, current.working));
         const remoteChanges = hasChanges(difference(base, incoming.records));
-        const updated = { ...current, head, base: incoming.records, submission: null };
+        const updated = { ...current, head, base: incoming.records, submission: null, guardedRevision: null };
+        if (current.guardedRevision != null && !acknowledged && revision > current.guardedRevision &&
+            (differentProgram || hasChanges(difference(current.working, incoming.records)))) {
+          conflict = { whole: true, conflicts: [], guarded: true };
+          return current;
+        }
         if (current.migration || (localChanges && differentProgram) || (localReplacement && remoteChanges)) {
           // A lost response with identical content can be acknowledged even if the bounded receipt history expired.
           if (!current.migration && !hasChanges(difference(current.working, incoming.records))) {
@@ -285,7 +290,7 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
       if (!active) return;
       await update(current => ({
         ...current,
-        head: committed, base: submitted.working, submission: null,
+        head: committed, base: submitted.working, submission: null, guardedRevision: null,
         program: current.program === submitted.source ? submitted.program : current.program
       }));
       if (headRevision(latestHead) < headRevision(committed)) latestHead = committed;
@@ -358,11 +363,15 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     await update(current => {
       if (requireCurrent && (canonicalJSON(current.working) !== canonicalJSON(previousRecords) || status().type !== "synced")) throw new CloudChangedError();
       const view = viewOf(application);
-      if (replace) return { ...current, view, working: clear ? {} : next, program: crypto.randomUUID(), migration: null };
+      if (replace) {
+        if (current.guardedRevision != null) throw new CloudChangedError();
+        return { ...current, view, working: clear ? {} : next, program: crypto.randomUUID(), migration: null };
+      }
       if (!hasChanges(changes)) return canonicalJSON(view) === canonicalJSON(current.view) ? current : { ...current, view };
       const working = Object.keys(current.working).length ? applyChanges(current.working, changes) : next;
       fromRecords(working, view);
-      return { ...current, view, working, program: current.program ?? crypto.randomUUID() };
+      return { ...current, view, working, program: current.program ?? crypto.randomUUID(),
+        ...(requireCurrent ? { guardedRevision: headRevision(current.head) } : {}) };
     });
     if (replace) conflict = undefined;
     publish();
@@ -399,11 +408,12 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     await update(current => {
       if (manifestInvalid || expectedHead !== headRevision(latestHead)) throw new CloudChangedError();
       const { head, records } = cloud;
+      if (resolution.guarded && useLocal) throw new CloudChangedError();
       if (resolution.whole) {
         return {
           ...current, head, base: records, working: useLocal ? current.working : records,
           program: useLocal ? crypto.randomUUID() : head?.program ?? null,
-          view: useLocal ? current.view : null, migration: null, submission: null
+          view: useLocal ? current.view : null, migration: null, submission: null, guardedRevision: null
         };
       }
       const merge = findMerge(resolution.base, current.working, records);
