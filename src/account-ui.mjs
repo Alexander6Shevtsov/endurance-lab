@@ -305,6 +305,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
     } else {
       const cloudConflict = session?.conflictBackup();
       const whole = syncStatus.type === "conflict" && syncStatus.whole;
+      const guarded = syncStatus.type === "conflict" && syncStatus.guarded;
       const linkGoogle = user.emailVerified && user.providerData.some(provider => provider.providerId === "password") &&
         !user.providerData.some(provider => provider.providerId === "google.com");
       content = `<p class="account-email"><strong>${escapeHTML(user.email ?? "Аккаунт Firebase")}</strong></p>
@@ -312,9 +313,9 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         ${syncStatus.type !== "verify" ? "" : '<p>Открой ссылку из письма и проверь подтверждение. Если письма нет, проверь папку «Спам». До подтверждения изменения сохраняются на устройстве.</p>'}
         ${cloudConflict ? `<section class="account-conflict">
           <h3>Данные изменились на другом устройстве</h3>
-          <p>${whole ? "Выбери программу, которая будет активной. Можно скачать обе версии." : "Выбери версию для совпадающих записей. Независимые правки объединятся."}</p>
+          <p>${guarded ? "Во время перерасчёта появились новые облачные данные. Скачай локальную копию при необходимости, прими облачную версию и повтори расчёт. Перезапись облачной истории запрещена." : whole ? "Выбери программу, которая будет активной. Можно скачать обе версии." : "Выбери версию для совпадающих записей. Независимые правки объединятся."}</p>
           <div class="account-actions">${button("export-local", "Скачать локальную")}${button("export-cloud", "Скачать облачную")}</div>
-          <div class="account-actions">${button("keep-cloud", "Применить облачную")}${button("keep-local", "Применить локальную")}</div>
+          <div class="account-actions">${button("keep-cloud", "Применить облачную")}${guarded ? "" : button("keep-local", "Применить локальную")}</div>
         </section>` : ""}
         ${migrationChoice ? `<section class="account-conflict"><h3>Скопировать локальный прогресс?</h3>
           <p>Данные из локального режима останутся в браузере. Если записи расходятся с данными аккаунта, приложение предложит выбрать версию.</p>
