@@ -51,7 +51,8 @@ function exposureFor(rows, additional, crossfit, exercise, week) {
   const crossfitReps = wod.reduce((total, row) => total + (row.movements?.[exercise]?.repetitions ?? 0), 0);
   const crossfitUnknown = wod.some(row => row.completed !== true || !Number.isInteger(row.movements?.[exercise]?.repetitions));
   return { week, repetitions, unknown, resisted, extraReps, crossfitReps, crossfitUnknown,
-    eligible: unknown === 0 && !resisted && extraReps === 0 };
+    eligible: unknown === 0 && !resisted && extraReps === 0,
+    combinedComparableTotal: unknown === 0 && !resisted && extraReps === 0 && !crossfitUnknown ? repetitions + crossfitReps : null };
 }
 
 export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
@@ -130,6 +131,10 @@ export function previewAdaptiveWeek(source, { confirmedReferenceVolume = {}, rea
   const workload = assessWorkload({ week: report.week, history: report.history, additional: report.additional, crossfit: report.crossfit, recovery: readiness });
   const calculatedReadiness = Object.fromEntries(exercises.map(exercise => [exercise, workload.movements[exercise].readiness]));
   const allowProgress = Object.fromEntries(exercises.map(exercise => [exercise, workload.movements[exercise].allowProgress]));
+  const suggestedForecast = Object.fromEntries(exercises.filter(exercise =>
+    report.crossfitSessions > 0 && report.crossfit.filter(row => row.week === report.week - 1).length === report.crossfitSessions &&
+    !workload.movements[exercise].unknownVolume && !workload.movements[exercise].unknownExtra
+  ).map(exercise => [exercise, workload.movements[exercise].additionalCrossfitReps]));
   const forecastUnknown = report.crossfitSessions > 0 ? exercises.filter(exercise => !Object.hasOwn(forecastVolume, exercise)) : [];
   for (const exercise of forecastUnknown) allowProgress[exercise] = false;
   const proposal = prescribeWeek({
@@ -138,5 +143,5 @@ export function previewAdaptiveWeek(source, { confirmedReferenceVolume = {}, rea
     readiness: calculatedReadiness, allowProgress, deload, painCleared,
     referenceVolume: confirmedReferenceVolume, reservedVolume: forecastVolume
   });
-  return { status: "preview-only", missingReferences, report, proposal, workload, forecastUnknown };
+  return { status: "preview-only", missingReferences, report, proposal, workload, forecastUnknown, suggestedForecast };
 }
