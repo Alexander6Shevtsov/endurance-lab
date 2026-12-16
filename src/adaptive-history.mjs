@@ -1,4 +1,4 @@
-import { validateBackup } from "./app-data.mjs";
+import { canonicalJSON, validateBackup } from "./app-data.mjs";
 import { createTraining } from "./training.mjs";
 import { prescribeWeek } from "./adaptive-training.mjs";
 import { assessWorkload } from "./adaptive-workload.mjs";
@@ -25,7 +25,8 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
   const rpe = log?.saved && known ? log.taskExertions?.[task.taskId] : undefined;
   return {
     key: `${plan.index}-${day.index}/${task.taskId}`,
-    week: plan.index, day: day.index, exercise: task.exercise, variant, role,
+    week: plan.index, day: day.index, exercise: task.exercise, variant, role, bandCode: task.bandCode,
+    ...(plan.engine ? { engine: plan.engine } : {}),
     weekType: plan.testWeek ? "test" : plan.deloadWeek ? "deload" : "work",
     setTargets, status,
     ...(known ? { actualTotal: observed } : {}),
@@ -99,10 +100,20 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
     const latest = exposures[exercise][0];
     if (latest?.eligible && latest.repetitions > 0) referenceCandidates[exercise] = latest.repetitions;
   }
-  const painMovements = exercises.filter(exercise =>
-    history.some(row => row.exercise === exercise && row.pain) ||
-    additional.some(row => row.pain && (row.exercise === exercise || row.exercise === "other")) ||
-    crossfit.some(row => row.completed !== false && (row.pain || row.movements?.[exercise]?.pain)));
+  const painEvents = Object.fromEntries(exercises.map(exercise => {
+    const events = [
+      ...history.filter(row => row.exercise === exercise && row.pain).map(row => ({ key: row.key, week: row.week, day: row.day })),
+      ...additional.filter(row => row.pain && (row.exercise === exercise || row.exercise === "other")).map(row => ({ key: row.key, week: row.week, day: row.day })),
+      ...crossfit.filter(row => row.completed !== false && (row.pain || row.movements?.[exercise]?.pain)).map(row => ({ key: `${row.week}-${row.day}/crossfit`, week: row.week, day: row.day }))
+    ];
+    return [exercise, events.map(event => {
+      const dayKey = `${event.week}-${event.day}`;
+      const source = event.key.endsWith("/crossfit") || history.some(row => row.key === event.key)
+        ? application.logs[dayKey] : application.customSessions[dayKey]?.find(entry => `${dayKey}/${entry.id}` === event.key);
+      return { key: event.key, fingerprint: canonicalJSON(source ?? null) };
+    })];
+  }));
+  const painMovements = exercises.filter(exercise => painEvents[exercise].length > 0);
   const adaptationHistory = history.filter(row => row.role && row.variant !== "unknown" &&
     row.variant !== "resisted" && row.variant !== "assisted");
   for (const exercise of painMovements) {
@@ -112,7 +123,7 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
   return {
     week: upcoming, maxima: training.currentMaxima(upcoming), strictPulls: application.strictPulls,
     technique: application.settings.technique, crossfitSessions: application.settings.crossfitDays.length,
-    history, adaptationHistory, additional, crossfit, exposures, referenceCandidates, painMovements,
+    history, adaptationHistory, additional, crossfit, exposures, referenceCandidates, painMovements, painEvents,
     workload: assessWorkload({ week: upcoming, history, additional, crossfit }),
     review: {
       unknownTaskCount: history.filter(row => row.status === "unknown").length,
