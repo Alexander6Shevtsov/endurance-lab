@@ -94,6 +94,7 @@ export function previewRemainingWeek(source, options = {}) {
     const uncertain = [];
     let spent = 0;
     for (const { day, task } of lockedTasks) {
+      if (plan.engine === "adaptive-v2" && !supportedTask(task)) continue;
       const actual = knownActual(task, application.logs[`${plan.index}-${day.index}`]);
       if (actual === null) uncertain.push(day.date);
       spent += actual ?? Math.max(task.target, application.logs[`${plan.index}-${day.index}`]?.actual?.[task.taskId] ?? 0);
@@ -118,7 +119,7 @@ export function previewRemainingWeek(source, options = {}) {
         candidates.push({ day, task, prescription: null, reason: "pain-review", targets: [] });
         continue;
       }
-      if (incompatible || !workRoles.includes(day.role)) {
+      if ((plan.engine === "adaptive-v2" ? !supportedTask(task) : incompatible) || !workRoles.includes(day.role)) {
         candidates.push({ day, task, preserve: true, reason: "incompatible-workload", targets: [] });
         continue;
       }
@@ -138,7 +139,8 @@ export function previewRemainingWeek(source, options = {}) {
       candidates.push({ day, task, prescription, reason: prescription.reason, targets });
     }
     const preserved = candidates.filter(entry => entry.preserve);
-    budget = Math.max(0, budget - sum(preserved.map(entry => entry.task.target)));
+    const preservedBodyweight = preserved.filter(entry => plan.engine !== "adaptive-v2" || supportedTask(entry.task));
+    budget = Math.max(0, budget - sum(preservedBodyweight.map(entry => entry.task.target)));
     const adjustable = candidates.filter(entry => !entry.preserve);
     const requested = sum(adjustable.map(entry => sum(entry.targets)));
     const allocation = adjustable.map((entry, position) => {
@@ -151,7 +153,8 @@ export function previewRemainingWeek(source, options = {}) {
       entry.amount++;
       remainder--;
     }
-    let scheduled = sum(preserved.map(entry => entry.task.target));
+    let scheduled = sum(preservedBodyweight.map(entry => entry.task.target));
+    const preservedResistance = sum(preserved.filter(entry => !supportedTask(entry.task)).map(entry => entry.task.target));
     for (const [position, entry] of adjustable.entries()) {
       const day = planned.days.find(item => item.index === entry.day.index);
       const taskPosition = day.tasks.findIndex(item => item.taskId === entry.task.taskId);
@@ -177,7 +180,7 @@ export function previewRemainingWeek(source, options = {}) {
       });
     }
     summaries[exercise] = { reference, ceiling, spent, external, scheduled, uncertainDates: [...new Set(uncertain)],
-      unknownCurrent, incompatible, preserved: preserved.length, pain, overBudget: spent + external + scheduled > ceiling };
+      unknownCurrent, incompatible, preserved: preserved.length, preservedResistance, pain, overBudget: spent + external + scheduled > ceiling };
   }
   for (const day of planned.days) {
     if (lockedIndices.has(day.index)) continue;
