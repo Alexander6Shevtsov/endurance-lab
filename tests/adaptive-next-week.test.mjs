@@ -697,3 +697,38 @@ test("Pain takes priority over manual resistance review in same-day CrossFit gui
   assert.equal(warning.phase, "pause");
   assert.equal(warning.total, 0);
 });
+
+function butterflyVolumeReport(effort = 6) {
+  const report = volumeReport(effort);
+  report.technique = "butterfly";
+  report.history = [0, 1].flatMap(week => [
+    { week, exercise: "pulls", variant: "strict", weekType: "work", status: "completed", actualTotal: 20, rpe: effort, uninterrupted: true, bandCode: "off" },
+    { week, exercise: "pulls", variant: "butterfly", weekType: "work", status: "completed", actualTotal: 80, rpe: effort, uninterrupted: true, bandCode: "off" }
+  ]);
+  return report;
+}
+
+test("Butterfly goals can progress after two comparable mixed strict and Butterfly weeks", () => {
+  assert.equal(volumeEstimate(butterflyVolumeReport()).ceiling, 105);
+  assert.equal(volumeEstimate(butterflyVolumeReport(5)).ceiling, 110);
+});
+
+test("Butterfly weekly progress rejects technique substitution, unexplained WOD pull-ups and unsafe work", () => {
+  for (const change of [{ variant: "kipping" }, { variant: "unknown" }, { bandCode: "light" },
+    { status: "skipped" }, { adjusted: true }, { rpe: undefined }]) {
+    const report = butterflyVolumeReport();
+    Object.assign(report.history[3], change);
+    assert.equal(volumeEstimate(report).ceiling, 100);
+  }
+  const substituted = butterflyVolumeReport();
+  substituted.history[2].actualTotal = 40;
+  substituted.history[3].actualTotal = 60;
+  assert.equal(volumeEstimate(substituted).ceiling, 100);
+  const external = butterflyVolumeReport();
+  external.crossfit.push({ week: 1, completed: true, rpe: 5, movements: { pulls: { repetitions: 20, effort: 3 } } });
+  assert.equal(volumeEstimate(external).ceiling, 100);
+  const fatigue = butterflyVolumeReport();
+  fatigue.history[2].rpe = 9;
+  assert.equal(volumeEstimate(fatigue).ceiling, 90);
+  assert.equal(volumeEstimate(butterflyVolumeReport(), { paused: true }).ceiling, 0);
+});
