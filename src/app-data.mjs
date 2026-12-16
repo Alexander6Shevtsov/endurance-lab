@@ -198,6 +198,14 @@ function taskFeedback(value) {
     clean.actualSets = array(value.actualSets, 100, amount => integer(amount, 0, 9999));
     if (!clean.actualSets.length || clean.actualSets.reduce((total, amount) => total + amount, 0) > 99999) invalid();
   }
+  if (value.dayPrescription !== undefined) {
+    const prescription = object(value.dayPrescription);
+    const phase = choice(prescription.phase, ["before", "after", "pause"]);
+    const setTargets = array(prescription.setTargets, 100, amount => integer(amount, 1, 9999));
+    const reason = choice(prescription.reason, ["hold", "reduced", "budget", "pain", "high-effort"]);
+    if ((phase === "pause") !== !setTargets.length || (phase === "pause" ? !["budget", "pain", "high-effort"].includes(reason) : !["hold", "reduced"].includes(reason))) invalid();
+    clean.dayPrescription = { phase, setTargets, reason };
+  }
   if (value.restSeconds !== undefined) clean.restSeconds = integer(value.restSeconds, 0, 3600);
   if (value.activeSeconds !== undefined) clean.activeSeconds = integer(value.activeSeconds, 1, 86400);
   if (value.uninterrupted !== undefined) clean.uninterrupted = flag(value.uninterrupted);
@@ -367,7 +375,19 @@ function validateRelationships(application) {
     for (const task of dayInfo.tasks) {
       const feedback = entry.taskFeedback?.[task.taskId];
       if (feedback && (!entry.saved || entry.checks?.[task.taskId] !== true || !Number.isInteger(entry.actual?.[task.taskId]))) invalid();
-      if (feedback?.actualSets && (feedback.actualSets.length !== task.sets || feedback.actualSets.reduce((total, amount) => total + amount, 0) !== entry.actual[task.taskId])) invalid();
+      const prescription = feedback?.dayPrescription;
+      if (prescription) {
+        const original = task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
+        const targets = prescription.setTargets;
+        if (application.plans[weekIndex].engine !== "adaptive-v2" || !dayInfo.crossfit || task.test ||
+            task.strengthBand || task.bandCode !== "off" || ["assisted", "resisted"].includes(task.variant) ||
+            targets.length > original.length || targets.some((amount, position) => amount > original[position]) ||
+            (prescription.phase === "after" && entry.crossfit?.completed !== true && entry.crossfit?.completed !== false) ||
+            (prescription.phase === "pause" && (entry.actual[task.taskId] !== 0 || feedback.actualSets))) invalid();
+        const unchanged = targets.length === original.length && targets.every((amount, position) => amount === original[position]);
+        if (prescription.phase !== "pause" && (prescription.reason === "hold") !== unchanged) invalid();
+      }
+      if (feedback?.actualSets && (feedback.actualSets.length !== (prescription?.setTargets.length ?? task.sets) || feedback.actualSets.reduce((total, amount) => total + amount, 0) !== entry.actual[task.taskId])) invalid();
     }
   }
   for (const name of Object.keys(application.customSessions)) checkedDayKey(name, weeks);
@@ -375,12 +395,12 @@ function validateRelationships(application) {
 }
 
 export function backupForExport(application) {
-  return { ...application, version: 2 };
+  return { ...application, version: 3 };
 }
 
 export function validateBackup(source) {
   object(source);
-  if (![1, 2].includes(source.version)) invalid();
+  if (![1, 2, 3].includes(source.version)) invalid();
   const configuration = settings(source.settings);
   const application = {
     version: 1,
