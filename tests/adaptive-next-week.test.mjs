@@ -639,3 +639,42 @@ test("Only explicit uninterrupted painless control sets enter the forecast; unkn
   application.logs[`7-${squatDay.index}`].taskFeedback[squatDay.tasks[0].taskId].uninterrupted = false;
   assert.equal(inspectProgressForecast(application, asOf).movements.squats.observations, 0);
 });
+
+test("Exact weekly plans reject inconsistent targets and retain forecast reservations on import", () => {
+  const application = fixture();
+  const input = options(application, { automaticVolume: true, reference: { pulls: 30, pushes: 50, squats: 100 },
+    forecast: { pulls: 10, pushes: 20, squats: 70 } });
+  const preview = previewNextAdaptiveWeek(application, input);
+  const next = applyNextAdaptiveWeek(application, preview, input.asOf);
+  for (const exercise of ["pulls", "pushes", "squats"]) {
+    const tampered = structuredClone(next);
+    const plan = tampered.plans.at(-1);
+    const task = plan.days.flatMap(day => day.tasks).find(item => item.exercise === exercise);
+    assert.ok(task);
+    const amount = input.reference[exercise] + 1;
+    Object.assign(task, { sets: 1, reps: amount, target: amount, setTargets: [amount] });
+    assert.throws(() => validateBackup(tampered));
+    const reserved = structuredClone(next);
+    reserved.plans.at(-1).adaptation.forecast[exercise] = input.reference[exercise];
+    assert.throws(() => validateBackup(reserved));
+  }
+  const missing = structuredClone(next);
+  delete missing.plans.at(-1).days.flatMap(day => day.tasks)[0].setTargets;
+  assert.throws(() => validateBackup(missing));
+  assert.deepEqual(fromRecords(exportRecords(next)).plans, next.plans);
+});
+
+test("Editing a historical control result does not make an old maximum appear recent", () => {
+  const application = fixture({ weeks: 8 });
+  const plan = application.plans.at(-1);
+  const day = plan.days.find(entry => entry.tasks.some(task => task.exercise === "squats"));
+  const task = day.tasks[0];
+  const log = application.logs[`7-${day.index}`];
+  log.actual[task.taskId] = 40;
+  log.taskFeedback = { [task.taskId]: { uninterrupted: true } };
+  const asOf = addDays(day.date, 42);
+  log.updatedAt = asOf + "T12:00:00.000Z";
+  const result = inspectProgressForecast(application, asOf).movements.squats;
+  assert.equal(result.latest.date, day.date);
+  assert.equal(result.status, "stale");
+});
