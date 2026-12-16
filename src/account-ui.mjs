@@ -1,6 +1,6 @@
 import { canonicalJSON, exportRecords } from "./app-data.mjs";
 import { initialApplication } from "./initial.mjs";
-import { loadGuest, openAccountStore } from "./local-store.mjs";
+import { loadGuest, openAccountStore, StorageUpgradeBlockedError } from "./local-store.mjs";
 import { escapeHTML } from "./shared.mjs";
 import { CloudChangedError, CloudDataError, startSync } from "./sync.mjs";
 
@@ -192,11 +192,13 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
       if (token !== generation) return;
       session.setEnabled(verified);
       await checkMigration();
-    } catch {
+    } catch (failure) {
       if (token !== generation) return;
       if (!session) store?.close();
       updateStatus({ type: "error", error: "storage" });
-      setMessage("Не удалось открыть хранилище аккаунта. Проверь разрешения браузера или выйди, чтобы продолжить локально.", true);
+      setMessage(failure instanceof StorageUpgradeBlockedError
+        ? "Закрой остальные вкладки Endurance Lab, включая старую версию, и нажми «Повторить». Локальные записи сохранятся."
+        : "Не удалось открыть хранилище аккаунта. Проверь разрешения браузера или выйди, чтобы продолжить локально.", true);
     } finally {
       if (token === generation) {
         changing = false;
