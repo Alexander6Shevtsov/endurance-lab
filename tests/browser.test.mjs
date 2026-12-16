@@ -1443,8 +1443,8 @@ test("Adaptive activation creates a new week after explicit calibration and sync
     assert.ok(plan.days.flatMap(day => day.tasks).some(task => task.variant === "strict"));
     await second.goto(origin);
     await signIn(second, email, password);
-    await action(second, "next-view-week").click();
     await second.getByText("Engine 2.0", { exact: true }).waitFor();
+    assert.equal(await action(second, "next-view-week").isDisabled(), true);
     await action(second, "generate-next").click();
     await second.locator("#adaptiveForm").waitFor();
     assert.equal(await second.locator('[data-adaptive-reference="pulls"]').inputValue(), "150");
