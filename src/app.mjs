@@ -4,7 +4,7 @@ import { adviseCrossfitDay } from "./adaptive-crossfit-day.mjs";
 import { previewRemainingWeek, applyRemainingWeek } from "./adaptive-replan.mjs";
 import { inspectTrainingHistory } from "./adaptive-history.mjs";
 import { previewNextAdaptiveWeek, applyNextAdaptiveWeek, adaptationReason } from "./adaptive-next-week.mjs";
-import { weeklyVolumeReason } from "./adaptive-weekly-volume.mjs";
+import { deloadReasonLabel, weeklyVolumeReason } from "./adaptive-weekly-volume.mjs";
 import { initialApplication } from "./initial.mjs";
 import { backupForExport, backupLimit, validateBackup } from "./app-data.mjs";
 import { guestBackupSource, loadGuest, saveGuest, StoreChangedError } from "./local-store.mjs";
@@ -870,7 +870,7 @@ function showAdaptivePreview(){
   const budgets=exerciseKeys.map(exercise=>{const ceiling=preview.plan.adaptation.weeklyCeiling?.[exercise]??(reference[exercise]===0?0:Math.max(reference[exercise]+1,Math.floor(reference[exercise]*1.1+1e-8)));const total=preview.proposal.tasks.filter(task=>task.exercise===exercise&&task.variant!=="resisted").reduce((sum,task)=>sum+task.total,0);
     const resisted=preview.proposal.tasks.filter(task=>task.exercise===exercise&&task.variant==="resisted").reduce((sum,task)=>sum+task.total,0);
     return `<div class="mini-stat"><span>${exerciseInfo[exercise].short}: без резинок / прогноз${resisted?" / резинка":""}</span><strong>${total} / ${forecast[exercise]}${resisted?" / "+resisted:""}</strong></div>${preview.volume?`<p class="light-note">Недельный лимит: ${ceiling} · ${escapeHTML(weeklyVolumeReason(preview.volume[exercise].reason))}. Исходный ориентир: ${preview.volume[exercise].baseline}.</p>`:""}${forecast[exercise]>ceiling?'<p class="light-note">Дополнительная нагрузка превышает недельный ориентир. Профильная работа без резинок отложена; пересмотри прогноз.</p>':""}`;}).join("");
-  dialogHost.innerHTML=`<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">ПРЕДПРОСМОТР ENGINE 2.0</div><h2 id="dialogTitle">Неделя ${preview.plan.weekNumber}</h2><p>${preview.plan.deloadWeek?"Разгрузка. ":""}Предыдущие недели останутся неизменными. Прошедшие даты не заполняются задним числом.</p>${budgets}<div class="custom-list">${planned}</div><div class="form-actions"><button type="button" class="ghost-button" data-action="close-dialog">Отмена</button><button type="button" class="primary-button" data-action="apply-adaptive">Создать неделю</button></div></div></div>`;
+  dialogHost.innerHTML=`<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">ПРЕДПРОСМОТР ENGINE 2.0</div><h2 id="dialogTitle">Неделя ${preview.plan.weekNumber}</h2><p>${preview.plan.deloadWeek?escapeHTML(deloadReasonLabel(preview.deloadAssessment?.reason))+". ":""}Предыдущие недели останутся неизменными. Прошедшие даты не заполняются задним числом.</p>${budgets}<div class="custom-list">${planned}</div><div class="form-actions"><button type="button" class="ghost-button" data-action="close-dialog">Отмена</button><button type="button" class="primary-button" data-action="apply-adaptive">Создать неделю</button></div></div></div>`;
 }
 async function confirmAdaptiveWeek(){
   const preview=pendingAdaptive;
