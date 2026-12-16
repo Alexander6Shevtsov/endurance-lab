@@ -7,6 +7,7 @@ import { inspectTrainingHistory } from "../src/adaptive-history.mjs";
 import { previewNextAdaptiveWeek, applyNextAdaptiveWeek } from "../src/adaptive-next-week.mjs";
 import { addDays } from "../src/shared.mjs";
 import { adviseCrossfitDay } from "../src/adaptive-crossfit-day.mjs";
+import { prescribeTask } from "../src/adaptive-training.mjs";
 
 function fixture({ bands = false, weeks = 1, crossfitDays = [] } = {}) {
   const application = initialApplication();
@@ -318,4 +319,53 @@ test("Entered profile results remain protected and forecast is not charged twice
   assert.equal(recorded[0].phase, "recorded");
   assert.equal(recorded[0].total, 0);
   assert.equal(adviseCrossfitDay(adjusted, { ...input, overlap: {} })[0].reason, "choose-overlap");
+});
+
+test("Confirmed reduced and paused daily prescriptions round-trip without misclassifying performance", () => {
+  const { application, plan, day, input } = crossfitDayFixture();
+  const crossfit = wodFeedback({ squats: { repetitions: 40, effort: 9 } });
+  const advice = adviseCrossfitDay(application, { ...input, crossfit });
+  const pulls = advice.find(entry => entry.exercise === "pulls");
+  const squats = advice.find(entry => entry.exercise === "squats");
+  const original = canonicalJSON(application.plans);
+  const key = `${plan.index}-${day.index}`;
+  application.logs[key] = { saved: true, checks: { [pulls.taskId]: true, [squats.taskId]: true },
+    actual: { [pulls.taskId]: pulls.total, [squats.taskId]: 0 }, crossfit, exertion: 5,
+    taskExertions: { [pulls.taskId]: 5 },
+    taskFeedback: { [pulls.taskId]: { actualSets: pulls.setTargets, uninterrupted: true,
+      dayPrescription: { phase: pulls.phase, reason: pulls.reason, setTargets: pulls.setTargets } },
+      [squats.taskId]: { dayPrescription: { phase: squats.phase, reason: squats.reason, setTargets: [] } } } };
+  const clean = validateBackup(application);
+  assert.deepEqual(fromRecords(exportRecords(clean)).logs, clean.logs);
+  assert.equal(canonicalJSON(clean.plans), original);
+  const rows = inspectTrainingHistory(clean).history.filter(row => row.week === plan.index && row.day === day.index);
+  const completed = rows.find(row => row.exercise === "pulls");
+  const paused = rows.find(row => row.exercise === "squats");
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.adjusted, true);
+  assert.deepEqual(completed.originalSetTargets, pulls.original);
+  assert.equal(paused.status, "skipped");
+  assert.equal(paused.actualTotal, 0);
+  const prescription = prescribeTask({ exercise: "pulls", variant: completed.variant, role: completed.role, maximum: 25,
+    week: plan.index + 1, history: [completed] });
+  assert.equal(prescription.reason, "hold-after-adjustment");
+  assert.equal(prescription.total, pulls.original.reduce((total, amount) => total + amount, 0));
+  const excessive = structuredClone(clean);
+  excessive.logs[key].taskFeedback[pulls.taskId].dayPrescription.setTargets = [pulls.original[0] + 1];
+  assert.throws(() => validateBackup(excessive));
+  const incorrect = structuredClone(clean);
+  incorrect.logs[key].actual[squats.taskId] = 1;
+  assert.throws(() => validateBackup(incorrect));
+  const missing = structuredClone(clean);
+  delete missing.logs[key].crossfit;
+  assert.throws(() => validateBackup(missing));
+});
+
+test("Accepted recommendations remain reserved during subsequent same-day calculations", () => {
+  const { application, input } = crossfitDayFixture();
+  const before = adviseCrossfitDay(application, input);
+  const pushes = before.find(entry => entry.exercise === "pushes");
+  const after = adviseCrossfitDay(application, { ...input, crossfit: wodFeedback(),
+    accepted: { [pushes.taskId]: { phase: pushes.phase, reason: pushes.reason, setTargets: pushes.setTargets } } });
+  assert.equal(after.find(entry => entry.taskId === pushes.taskId).reason, "recorded");
 });
