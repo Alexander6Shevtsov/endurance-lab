@@ -1,3 +1,5 @@
+import { adaptPacing, measuredCadence } from "./adaptive-pacing.mjs";
+
 const exerciseNames = ["pulls", "pushes", "squats"];
 const roleSettings = {
   strength: { sets: 3, ratio: .45, ceiling: .60, restSeconds: 150, targetRPE: 7 },
@@ -35,26 +37,30 @@ function measured(record) {
     if (record.actualSets.length > record.setTargets.length ||
         record.actualSets.some(value => !Number.isSafeInteger(value) || value < 0 || value > 9999)) return null;
     const total = sum(record.actualSets);
-    const complete = record.status === "completed" &&
+    const complete = record.status === "completed" && record.uninterrupted !== false &&
       record.actualSets.length === record.setTargets.length &&
       record.setTargets.every((value, position) => record.actualSets[position] >= value);
     return { total, target, complete, detailed: true };
   }
   if (!Number.isSafeInteger(record.actualTotal) || record.actualTotal < 0 || record.actualTotal > 99999) return null;
-  return { total: record.actualTotal, target, complete: record.status === "completed" && record.actualTotal >= target, detailed: false };
+  return { total: record.actualTotal, target, complete: record.status === "completed" && record.uninterrupted !== false && record.actualTotal >= target, detailed: false };
 }
 
 function easy(record) {
   const performance = measured(record);
   return Boolean(performance?.complete && !record.pain &&
+    (record.role !== "long" || record.uninterrupted === true) &&
+    (record.plannedCadence == null || (measuredCadence(record) ?? 0) >= record.plannedCadence) &&
+    (record.plannedRestSeconds == null || (Number.isInteger(record.restSeconds) && record.restSeconds <= record.plannedRestSeconds)) &&
     Number.isInteger(record.rpe) && record.rpe >= 1 && record.rpe <= 6);
 }
 
 function taskResult(base, setTargets, reason, status = "planned") {
-  return { ...base, status, setTargets, total: sum(setTargets), reason };
+  return { ...base, status, setTargets, total: sum(setTargets), reason,
+    ...(base.targetCadence != null ? { estimatedActiveSeconds: Math.ceil(sum(setTargets) * 60 / base.targetCadence) } : {}) };
 }
 
-export function prescribeTask({ exercise, variant, role, maximum, week, history = [], readiness = 1, deload = false, painCleared = false, allowProgress = true }) {
+export function prescribeTask({ exercise, variant, role, maximum, week, history = [], readiness = 1, deload = false, painCleared = false, allowProgress = true, cadenceGoal }) {
   const settings = roleSettings[role];
   if (!exerciseNames.includes(exercise) || !matchingVariant(exercise, variant) || !settings ||
       !Number.isSafeInteger(week) || week < 0 || !Number.isSafeInteger(maximum) || maximum < 0 || maximum > 9999 ||
@@ -117,7 +123,10 @@ export function prescribeTask({ exercise, variant, role, maximum, week, history 
   }
   total = Math.min(Math.max(1, total), settings.sets * ceiling);
   count = Math.min(settings.sets, Math.max(count, Math.ceil(total / ceiling)));
-  return taskResult(base, distribute(total, count), reason);
+  const setTargets = distribute(total, count);
+  const pacing = adaptPacing({ role, setTargets, comparable, week, defaultRest: settings.restSeconds,
+    allowProgress, readiness, deload, cadenceGoal });
+  return taskResult({ ...base, ...pacing }, setTargets, reason);
 }
 
 function performanceRecordSets(record) {
@@ -153,7 +162,7 @@ function capExerciseVolume(tasks, previousVolume, reservedVolume = 0) {
 }
 
 export function prescribeWeek({ maxima, strictPulls = 0, technique = "strict", week, history = [], crossfitSessions = 0,
-  readiness = {}, deload = false, painCleared = {}, referenceVolume = {}, allowProgress = {}, reservedVolume = {} }) {
+  readiness = {}, deload = false, painCleared = {}, referenceVolume = {}, allowProgress = {}, reservedVolume = {}, cadenceGoals = {} }) {
   if (!maxima || !["strict", "kipping", "butterfly"].includes(technique) ||
       !Number.isInteger(crossfitSessions) || crossfitSessions < 0 || crossfitSessions > 7) throw new RangeError("Invalid week input");
   const roles = crossfitSessions >= 4 ? ["strength", "long"] : ["strength", "density", "long"];
@@ -162,7 +171,7 @@ export function prescribeWeek({ maxima, strictPulls = 0, technique = "strict", w
       const variant = exercise === "pulls" ? (role === "strength" ? "strict" : technique) : "bodyweight";
       const maximum = exercise === "pulls" && variant === "strict" && technique !== "strict" ? strictPulls : maxima[exercise];
       return prescribeTask({ exercise, variant, role, maximum, week, history,
-        readiness: readiness[exercise] ?? 1, deload, painCleared: painCleared[exercise] === true, allowProgress: allowProgress[exercise] !== false });
+        readiness: readiness[exercise] ?? 1, deload, painCleared: painCleared[exercise] === true, allowProgress: allowProgress[exercise] !== false, cadenceGoal: role === "long" ? cadenceGoals[exercise] : undefined });
     });
     return Object.hasOwn(referenceVolume, exercise) ? capExerciseVolume(prescribed, referenceVolume[exercise], reservedVolume[exercise] ?? 0) : prescribed;
   });
