@@ -172,3 +172,107 @@ test("New feedback distinguishes incomplete sets, movement pain and actual techn
   assert.deepEqual(report.painMovements, ["pulls"]);
   assert.ok(report.history.some(entry => entry.exercise === "pushes" && !entry.pain));
 });
+
+
+function wodFeedback(overrides = {}) {
+  return { completed: true, minutes: 45, rpe: 7, pain: false,
+    movements: { pulls: { repetitions: 0, effort: 0 }, pushes: { repetitions: 0, effort: 0 },
+      squats: { repetitions: 120, effort: 9 } }, ...overrides };
+}
+
+test("CrossFit local fatigue and forecast reserve affect only the recorded movement", () => {
+  const application = fixture(2);
+  for (const plan of application.plans) {
+    for (const day of plan.days) {
+      const key = `${plan.index}-${day.index}`;
+      const log = application.logs[key];
+      if (log) log.taskExertions = Object.fromEntries(day.tasks.map(task => [task.taskId, 5]));
+      if (day.crossfit) application.logs[key] = { ...log, saved: log?.saved ?? true, crossfit: { completed: false } };
+    }
+  }
+  const plan = application.plans[1];
+  const day = plan.days.find(entry => entry.crossfit && entry.kind === "training");
+  assert.ok(day);
+  const key = `1-${day.index}`;
+  application.logs[key].crossfit = wodFeedback();
+  const options = { confirmedReferenceVolume: { pulls: 100, pushes: 150, squats: 200 },
+    legacyTechnique: "butterfly", forecastVolume: { pulls: 0, pushes: 0, squats: 120 } };
+  const result = previewAdaptiveWeek(application, options);
+  assert.equal(result.workload.sessionLoad, 315);
+  assert.equal(result.workload.completedSessions, 1);
+  assert.equal(result.workload.movements.squats.additionalCrossfitReps, 120);
+  assert.equal(result.workload.movements.squats.readiness, .75);
+  assert.equal(result.workload.movements.squats.allowProgress, false);
+  assert.equal(result.workload.movements.pulls.readiness, 1);
+  assert.equal(result.workload.movements.pulls.allowProgress, true);
+  assert.equal(result.workload.movements.pushes.allowProgress, true);
+  assert.equal(result.report.review.crossfitVolumeUnknown, false);
+  assert.deepEqual(result.forecastUnknown, []);
+  const unreserved = previewAdaptiveWeek(application, { ...options, forecastVolume: { pulls: 0, pushes: 0, squats: 0 } });
+  const sum = (proposal, exercise) => proposal.tasks.filter(task => task.exercise === exercise).reduce((total, task) => total + task.total, 0);
+  assert.ok(sum(result.proposal, "squats") <= 100);
+  assert.equal(sum(result.proposal, "pulls"), sum(unreserved.proposal, "pulls"));
+  assert.equal(sum(result.proposal, "pushes"), sum(unreserved.proposal, "pushes"));
+  const exhausted = previewAdaptiveWeek(application, { ...options, forecastVolume: { pulls: 110, pushes: 0, squats: 220 } });
+  assert.equal(sum(exhausted.proposal, "pulls"), 0);
+  assert.equal(sum(exhausted.proposal, "squats"), 0);
+  assert.ok(exhausted.proposal.tasks.filter(task => task.exercise === "pulls").every(task => task.status === "deferred"));
+});
+
+test("Missing CrossFit workload blocks progression without imposing an arbitrary readiness penalty", () => {
+  const application = fixture();
+  const result = previewAdaptiveWeek(application, { confirmedReferenceVolume: { pulls: 100, pushes: 100, squats: 200 } });
+  assert.ok(result.workload.unknownSessions > 0);
+  assert.deepEqual(result.forecastUnknown, ["pulls", "pushes", "squats"]);
+  for (const movement of Object.values(result.workload.movements)) {
+    assert.equal(movement.readiness, 1);
+    assert.equal(movement.allowProgress, false);
+    assert.equal(movement.unknownVolume, true);
+  }
+  const day = application.plans[0].days.find(entry => entry.crossfit);
+  const key = `0-${day.index}`;
+  application.logs[key] = { ...application.logs[key], saved: true, crossfit: wodFeedback({
+    movements: { pulls: { repetitions: 0, effort: 0 }, pushes: { effort: 0 }, squats: { pain: true } }
+  }) };
+  const report = inspectTrainingHistory(application);
+  assert.deepEqual(report.painMovements, ["squats"]);
+  const paused = previewAdaptiveWeek(application, { confirmedReferenceVolume: { pulls: 100, pushes: 100, squats: 200 } });
+  assert.ok(paused.proposal.tasks.filter(task => task.exercise === "squats").every(task => task.status === "paused"));
+});
+
+test("CrossFit fields survive backup and record round trips, reject invalid values", () => {
+  const application = fixture();
+  const day = application.plans[0].days.find(entry => entry.crossfit && entry.kind === "training");
+  const key = `0-${day.index}`;
+  application.logs[key].crossfit = wodFeedback();
+  const normalized = validateBackup(application);
+  assert.deepEqual(fromRecords(exportRecords(normalized)).logs[key].crossfit, application.logs[key].crossfit);
+  assert.deepEqual(inspectTrainingHistory(normalized).workload, inspectTrainingHistory(application).workload);
+  const invalid = structuredClone(application);
+  invalid.logs[key].crossfit.movements.pulls.repetitions = -1;
+  assert.throws(() => validateBackup(invalid));
+  const other = structuredClone(application);
+  other.logs[key].crossfit.movements.unknown = { effort: 10 };
+  assert.throws(() => validateBackup(other));
+  const badDay = application.plans[0].days.find(entry => !entry.crossfit);
+  application.logs[`0-${badDay.index}`] = { saved: true, crossfit: wodFeedback() };
+  assert.throws(() => validateBackup(application));
+});
+
+test("Workload assessment separates systemic fatigue, explicit recovery and unrelated local stress", () => {
+  const application = fixture();
+  const days = application.plans[0].days.filter(entry => entry.crossfit);
+  for (const day of days) {
+    const key = `0-${day.index}`;
+    application.logs[key] = { ...application.logs[key], saved: true, crossfit: wodFeedback({
+      rpe: 9, movements: { pulls: { repetitions: 0, effort: 0 }, pushes: { repetitions: 0, effort: 0 }, squats: { repetitions: 20, effort: 7 } }
+    }) };
+  }
+  const result = previewAdaptiveWeek(application, { confirmedReferenceVolume: { pulls: 100, pushes: 100, squats: 200 },
+    forecastVolume: { pulls: 0, pushes: 0, squats: 60 }, readiness: { pushes: .5 } });
+  assert.equal(result.workload.heavySessions, days.length);
+  assert.equal(result.workload.movements.pulls.readiness, .9);
+  assert.equal(result.workload.movements.pushes.readiness, .5);
+  assert.equal(result.workload.movements.squats.readiness, .9);
+  assert.ok(Object.values(result.workload.movements).every(movement => !movement.allowProgress));
+});
