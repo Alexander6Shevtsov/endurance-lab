@@ -8,16 +8,19 @@ const techniques = ["strict", "kipping", "butterfly"];
 
 function reportedTask(plan, day, task, log, legacyTechnique) {
   const role = workRoles.includes(day.role) ? day.role : null;
-  const variant = task.exercise === "pulls"
+  const variant = task.variant ?? (task.exercise === "pulls"
     ? task.taskId === "strength_strict" ? (task.description.includes("ассистированную") ? "unknown" : "strict") : legacyTechnique ?? "unknown"
-    : task.strengthBand || task.bandCode !== "off" ? "resisted" : "bodyweight";
-  const setTargets = task.test ? [] : Array.from({ length: task.sets }, () => task.reps);
+    : task.strengthBand || task.bandCode !== "off" ? "resisted" : "bodyweight");
+  const setTargets = task.test ? [] : task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
   const target = setTargets.reduce((total, amount) => total + amount, 0);
   const checked = log?.saved === true && log.checks?.[task.taskId] === true;
   const observed = log?.actual?.[task.taskId];
   const known = checked && Number.isSafeInteger(observed) && observed >= 0;
   const skipped = log?.saved === true && log.checks?.[task.taskId] === false && observed === 0;
-  const status = known ? observed >= target ? "completed" : "partial" : skipped ? "skipped" : "unknown";
+  const feedback = known ? log.taskFeedback?.[task.taskId] : undefined;
+  const actualSets = feedback?.actualSets;
+  const attained = actualSets && !task.test ? setTargets.every((amount, position) => actualSets[position] >= amount) : observed >= target;
+  const status = known ? attained ? "completed" : "partial" : skipped ? "skipped" : "unknown";
   const rpe = log?.saved && known ? log.taskExertions?.[task.taskId] : undefined;
   return {
     key: `${plan.index}-${day.index}/${task.taskId}`,
@@ -25,8 +28,11 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
     weekType: plan.testWeek ? "test" : plan.deloadWeek ? "deload" : "work",
     setTargets, status,
     ...(known ? { actualTotal: observed } : {}),
+    ...(actualSets ? { actualSets } : {}),
+    ...(feedback?.restSeconds !== undefined ? { restSeconds: feedback.restSeconds } : {}),
+    ...(feedback?.activeSeconds !== undefined ? { activeSeconds: feedback.activeSeconds } : {}),
     ...(Number.isInteger(rpe) ? { rpe } : {}),
-    pain: log?.saved === true && log.pain === true,
+    pain: log?.saved === true && (log.pain === true || feedback?.pain === true),
     sessionRPE: log?.saved ? log.exertion ?? null : null
   };
 }
@@ -85,7 +91,7 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
     history.some(row => row.exercise === exercise && row.pain) ||
     additional.some(row => row.pain && (row.exercise === exercise || row.exercise === "other")));
   const adaptationHistory = history.filter(row => row.role && row.variant !== "unknown" &&
-    row.variant !== "resisted");
+    row.variant !== "resisted" && row.variant !== "assisted");
   for (const exercise of painMovements) {
     adaptationHistory.push({ exercise, week: Math.max(0, upcoming - 1), pain: true });
   }
@@ -96,7 +102,7 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
     history, adaptationHistory, additional, crossfit, exposures, referenceCandidates, painMovements,
     review: {
       unknownTaskCount: history.filter(row => row.status === "unknown").length,
-      aggregateOnlyCount: history.filter(row => Object.hasOwn(row, "actualTotal")).length,
+      aggregateOnlyCount: history.filter(row => Object.hasOwn(row, "actualTotal") && !Object.hasOwn(row, "actualSets")).length,
       missingExerciseRPECount: history.filter(row => Object.hasOwn(row, "actualTotal") && !Object.hasOwn(row, "rpe")).length,
       unknownPullTechniqueCount: history.filter(row => row.variant === "unknown").length,
       crossfitVolumeUnknown: crossfit.length > 0 || application.settings.crossfitDays.length > 0,
