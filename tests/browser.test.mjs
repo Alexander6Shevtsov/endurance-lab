@@ -29,6 +29,8 @@ let browser;
 let server;
 let origin;
 const errors = [];
+const legacyCommit = "80adaa0a74a71d0be741d95388c53ac24036fa51";
+const legacyCookie = "endurance-test-client";
 
 before(async () => {
   server = createServer(async (request, response) => {
@@ -44,6 +46,9 @@ before(async () => {
         body = configSource;
       } else if (/^firebase-sdk\/firebase-(app|auth|firestore)\.js$/.test(filename)) {
         body = await readFile(join(sdkDirectory, filename.split("/").at(-1)), "utf8");
+      } else if (request.headers.cookie?.split(";").some(entry => entry.trim() === `${legacyCookie}=v1`) &&
+          /^(?:index\.html|src\/[a-z-]+\.mjs)$/.test(filename)) {
+        body = execFileSync("git", ["show", `${legacyCommit}:${filename}`], { cwd: root, encoding: "utf8" });
       } else {
         const path = resolve(root, filename);
         if (relative(root, path).startsWith("..")) throw new Error("Forbidden path");
@@ -51,7 +56,8 @@ before(async () => {
       }
       body = body.replaceAll("https://www.gstatic.com/firebasejs/12.7.0/", `http://${request.headers.host}/endurance-lab/firebase-sdk/`);
       response.writeHead(200, {
-        "Content-Type": filename.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8"
+        "Content-Type": filename.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8",
+        "Cache-Control": "no-store"
       }).end(body);
     } catch {
       response.writeHead(404).end();
@@ -1095,20 +1101,9 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
 });
 
 
-const legacyCommit = "80adaa0a74a71d0be741d95388c53ac24036fa51";
-
 async function serveLegacyClient(context) {
-  const pattern = /\/endurance-lab\/(?:index\.html|src\/[a-z-]+\.mjs)?(?:\?.*)?$/;
-  const handler = async route => {
-    const address = new URL(route.request().url());
-    const filename = address.pathname.slice("/endurance-lab/".length) || "index.html";
-    if (filename === "src/firebase-config.mjs") return route.fallback();
-    const body = execFileSync("git", ["show", `${legacyCommit}:${filename}`], { cwd: root, encoding: "utf8" })
-      .replaceAll("https://www.gstatic.com/firebasejs/12.7.0/", `${address.origin}/endurance-lab/firebase-sdk/`);
-    await route.fulfill({ status: 200, contentType: filename.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8", body });
-  };
-  await context.route(pattern, handler);
-  return () => context.unroute(pattern, handler);
+  await context.addCookies([{ name: legacyCookie, value: "v1", url: origin }]);
+  return () => context.clearCookies({ name: legacyCookie });
 }
 
 test("Old production client cannot overwrite schema 2; its offline work is retained for conflict resolution after upgrade", { timeout: 100_000 }, async () => {
@@ -1120,8 +1115,12 @@ test("Old production client cannot overwrite schema 2; its offline work is retai
     const newPage = await pageFor(modern);
     const email = `version-guard-${crypto.randomUUID()}@example.test`;
     const password = "SyntheticTest123";
+    const initial = await postAuth("accounts:signUp", { email, password, returnSecureToken: true });
+    await postAuth("accounts:sendOobCode", { requestType: "VERIFY_EMAIL", idToken: initial.idToken });
+    await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
     await oldPage.goto(origin);
-    await verifiedAccount(oldPage, email, password);
+    await until(oldPage, "#syncStatus", "local");
+    await signIn(oldPage, email, password);
     await preparePlan(oldPage);
     await trainingDay(oldPage);
     await saveResult(oldPage, "Version one result");
