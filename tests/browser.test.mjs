@@ -1052,6 +1052,7 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
     await task.locator("[data-task-effort]").selectOption("3");
     await task.locator("[data-task-rest]").fill("140");
     await task.locator("[data-task-time]").fill("45");
+    await task.locator("[data-task-continuous]").selectOption("yes");
     await task.locator("[data-task-pain]").check();
     await page.locator("#sessionExertion").selectOption("4");
     await page.locator("#sessionNotes").fill("Detailed feedback");
@@ -1067,6 +1068,7 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
       await until(current, `[data-task-effort="${taskId}"]`, "3");
       await until(current, `[data-task-rest="${taskId}"]`, "140");
       await until(current, `[data-task-time="${taskId}"]`, "45");
+      await until(current, `[data-task-continuous="${taskId}"]`, "yes");
       assert.equal(await current.locator(`[data-task-pain="${taskId}"]`).isChecked(), true);
       await until(current, `[data-task-actual="${taskId}"]`, String(total));
     }
