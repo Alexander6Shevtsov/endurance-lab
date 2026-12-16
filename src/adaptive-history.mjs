@@ -9,7 +9,7 @@ const techniques = ["strict", "kipping", "butterfly"];
 function reportedTask(plan, day, task, log, legacyTechnique) {
   const role = workRoles.includes(day.role) ? day.role : null;
   const variant = task.exercise === "pulls"
-    ? task.taskId === "strength_strict" ? "strict" : legacyTechnique ?? "unknown"
+    ? task.taskId === "strength_strict" ? (task.description.includes("ассистированную") ? "unknown" : "strict") : legacyTechnique ?? "unknown"
     : task.strengthBand || task.bandCode !== "off" ? "resisted" : "bodyweight";
   const setTargets = task.test ? [] : Array.from({ length: task.sets }, () => task.reps);
   const target = setTargets.reduce((total, amount) => total + amount, 0);
@@ -66,7 +66,8 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
       }
       if (day.crossfit) {
         crossfit.push({ week: plan.index, day: day.index,
-          sessionRPE: log?.saved ? log.exertion ?? null : null,
+          recordedDayRPE: log?.saved ? log.exertion ?? null : null,
+          rpeScope: day.kind === "crossfit" ? "crossfit-day" : "profile-session",
           movementVolumeKnown: false });
       }
     }
@@ -84,7 +85,7 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
     history.some(row => row.exercise === exercise && row.pain) ||
     additional.some(row => row.pain && (row.exercise === exercise || row.exercise === "other")));
   const adaptationHistory = history.filter(row => row.role && row.variant !== "unknown" &&
-    row.variant !== "resisted" && row.status !== "unknown");
+    row.variant !== "resisted");
   for (const exercise of painMovements) {
     adaptationHistory.push({ exercise, week: Math.max(0, upcoming - 1), pain: true });
   }
