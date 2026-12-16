@@ -105,7 +105,7 @@ export function previewRemainingWeek(source, options = {}) {
     const reference = confirmedReferenceVolume[exercise];
     const ceiling = reference ? Math.max(reference + 1, Math.floor(reference * 1.10 + 1e-8)) : 0;
     let budget = Math.max(0, ceiling - spent - external);
-    const pain = all.painMovements.includes(exercise);
+    const pain = all.painMovements.includes(exercise) && canonicalJSON(all.painEvents[exercise]) !== canonicalJSON(plan.adaptation?.painClearance?.[exercise] ?? []);
     const incompatible = [...lockedTasks, ...upcoming].some(({ task }) => !supportedTask(task)) ||
       currentAdditional.some(row => row.exercise === exercise && row.bandCode !== "off");
     const unknownCurrent = uncertain.length > 0 || workload.movements[exercise].unknownVolume ||
