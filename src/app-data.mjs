@@ -325,9 +325,13 @@ function validateRelationships(application) {
   if (application.manualMaxima.some(entry => entry.week > weeks)) invalid();
 }
 
+export function backupForExport(application) {
+  return { ...application, version: 2 };
+}
+
 export function validateBackup(source) {
   object(source);
-  if (source.version !== 1) invalid();
+  if (![1, 2].includes(source.version)) invalid();
   const configuration = settings(source.settings);
   const application = {
     version: 1,
