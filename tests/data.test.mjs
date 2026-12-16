@@ -88,3 +88,49 @@ test("Импорт отклоняет несовместимые идентиф�
   }
   assert.throws(() => validateBackup(oversizedWeek));
 });
+
+
+test("Detailed feedback and unequal set targets survive JSON and Firestore record validation", () => {
+  const application = program();
+  const day = application.plans[0].days.find(entry => entry.role === "strength");
+  const task = day.tasks[0];
+  Object.assign(task, { sets: 3, reps: 6, target: 16, setTargets: [6, 5, 5], variant: "strict", restSeconds: 150 });
+  const key = `0-${day.index}`;
+  application.logs[key] = { saved: true, checks: { [task.taskId]: true }, actual: { [task.taskId]: 15 },
+    taskExertions: { [task.taskId]: 3 }, exertion: 4, taskFeedback: { [task.taskId]: {
+      actualSets: [6, 5, 4], restSeconds: 140, activeSeconds: 45, pain: false
+    } } };
+  const restored = validateBackup(JSON.parse(JSON.stringify(application)));
+  const records = Object.fromEntries(Object.entries(exportRecords(restored)).map(([name, value]) => [name, validateRecord(name, value)]));
+  assert.deepEqual(fromRecords(records).logs[key], application.logs[key]);
+  assert.deepEqual(fromRecords(records).plans[0].days.find(entry => entry.index === day.index).tasks[0], task);
+  const local = { ...records, [`results/${key}`]: { ...records[`results/${key}`], taskExertions: { [task.taskId]: 4 } } };
+  const remote = { ...records, [`results/${key}`]: { ...records[`results/${key}`], notes: "remote" } };
+  assert.deepEqual(threeWay(records, local, remote).conflicts, [`results/${key}`]);
+});
+
+test("Detailed feedback rejects inconsistent sums, missing marks, excess sets and unknown tasks", () => {
+  const application = program();
+  const day = application.plans[0].days.find(entry => entry.role === "strength");
+  const task = day.tasks[0];
+  const key = `0-${day.index}`;
+  const result = { saved: true, checks: { [task.taskId]: true }, actual: { [task.taskId]: 6 },
+    taskFeedback: { [task.taskId]: { actualSets: [2, 2, 2] } } };
+  assert.deepEqual(validateRecord(`results/${key}`, result), result);
+  const invalidResults = [
+    { ...result, actual: { [task.taskId]: 7 } },
+    { ...result, checks: { [task.taskId]: false } },
+    { ...result, taskFeedback: { [task.taskId]: { actualSets: [] } } },
+    { ...result, taskFeedback: { [task.taskId]: { actualSets: [2, 2, 2], restSeconds: -1 } } },
+    { ...result, taskFeedback: { [task.taskId]: { activeSeconds: 0 } } },
+    { ...result, taskExertions: { [task.taskId]: 0 } }
+  ];
+  for (const invalidResult of invalidResults) assert.throws(() => validateRecord(`results/${key}`, invalidResult));
+  application.logs[key] = { ...result, taskFeedback: { [task.taskId]: { actualSets: [6] } } };
+  assert.throws(() => validateBackup(application));
+  application.logs[key] = { saved: true, checks: { unknown: true }, actual: { unknown: 6 }, taskFeedback: { unknown: { actualSets: [6] } } };
+  assert.throws(() => validateBackup(application));
+  delete application.logs[key];
+  task.setTargets = [1, 2, 3];
+  assert.throws(() => validateBackup(application));
+});
