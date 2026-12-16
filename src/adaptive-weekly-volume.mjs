@@ -11,7 +11,10 @@ function rounded(volume, factor) {
 
 function weekEvidence(report, exercise, week, technique) {
   const rows = report.history.filter(row => row.exercise === exercise && row.week === week);
-  const comparable = rows.filter(row => row.variant === (exercise === "pulls" ? "strict" : "bodyweight"));
+  const variants = exercise === "pulls" ? [...new Set(["strict", technique])] : ["bodyweight"];
+  const comparable = rows.filter(row => variants.includes(row.variant) && (row.bandCode === undefined || row.bandCode === "off"));
+  const variantTotals = Object.fromEntries(variants.map(variant => [variant,
+    comparable.filter(row => row.variant === variant).reduce((sum, row) => sum + (row.actualTotal ?? 0), 0)]));
   const extras = report.additional.filter(row => row.week === week && (row.exercise === exercise || row.exercise === "other"));
   const sessions = report.crossfit.filter(row => row.week === week);
   const workload = assessWorkload({ week: week + 1, history: report.history, additional: report.additional, crossfit: report.crossfit }).movements[exercise];
@@ -19,13 +22,13 @@ function weekEvidence(report, exercise, week, technique) {
     rows.length === comparable.length && comparable.every(row => row.status === "completed" &&
       Number.isSafeInteger(row.actualTotal) && Number.isInteger(row.rpe) && row.rpe >= 1 && row.rpe <= 10) &&
     extras.length === 0 && !workload.unknownVolume && !workload.unknownEffort && !workload.unknownExtra &&
-    (exercise !== "pulls" || technique === "strict" && workload.additionalCrossfitReps === 0);
+    (exercise !== "pulls" || comparable.some(row => row.variant === technique) && workload.additionalCrossfitReps === 0);
   const total = comparable.reduce((sum, row) => sum + (row.actualTotal ?? 0), 0) + workload.additionalCrossfitReps;
   const peak = Math.max(0, ...comparable.map(row => row.rpe ?? 0), workload.localPeak);
   const easy = known && workload.allowProgress && comparable.every(row => !row.adjusted && row.phase !== "after" &&
     row.uninterrupted === true && !row.pain) && !sessions.some(row => row.completed === true &&
     (!Number.isInteger(row.rpe) || row.rpe >= 8));
-  return { known, total, peak, easy, hard: rows.some(row => row.status === "partial" || row.rpe >= 9),
+  return { known, total, peak, easy, variantTotals, hard: rows.some(row => row.status === "partial" || row.rpe >= 9),
     readiness: workload.readiness };
 }
 
@@ -50,6 +53,14 @@ export function estimateWeeklyVolume({ report, exercise, baseline, readiness = 1
   if (!latest.easy || !previous.easy || latest.peak > weeklyVolumePolicy.easyRPE || previous.peak > weeklyVolumePolicy.easyRPE ||
       latest.total < baseline || previous.total < rounded(baseline, weeklyVolumePolicy.coverage))
     return finish(baseline, baseline, "hold");
+  // A shared repetition cap is not a physiological equivalence between techniques.
+  // Progress only when the observed mix is comparable across the two weeks.
+  if (exercise === "pulls" && report.technique !== "strict" &&
+      Object.keys(latest.variantTotals).some(variant => {
+        const first = previous.variantTotals[variant];
+        const second = latest.variantTotals[variant];
+        return Math.min(first, second) < Math.max(first, second) * weeklyVolumePolicy.coverage;
+      })) return finish(baseline, baseline, "hold");
   const reserve = latest.peak <= weeklyVolumePolicy.reserveRPE && previous.peak <= weeklyVolumePolicy.reserveRPE &&
     previous.total >= baseline;
   const reference = Math.max(baseline, Math.min(rounded(baseline, reserve ? weeklyVolumePolicy.reserveIncrease : weeklyVolumePolicy.increase),
