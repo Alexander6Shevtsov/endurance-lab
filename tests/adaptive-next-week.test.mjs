@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { initialApplication } from "../src/initial.mjs";
+import { createTraining } from "../src/training.mjs";
+import { canonicalJSON, exportRecords, fromRecords, validateBackup } from "../src/app-data.mjs";
+import { inspectTrainingHistory } from "../src/adaptive-history.mjs";
+import { previewNextAdaptiveWeek, applyNextAdaptiveWeek } from "../src/adaptive-next-week.mjs";
+
+function fixture({ bands = false, weeks = 1, crossfitDays = [] } = {}) {
+  const application = initialApplication();
+  application.settings = { ...application.settings, startDate: "2026-03-02", technique: "butterfly",
+    bandsEnabled: bands, crossfitDays };
+  application.baseline = { pulls: 25, pushes: 36, squats: 80 };
+  application.strictPulls = 20;
+  for (let week = 0; week < weeks; week++) {
+    const plan = createTraining(() => application).generateWeek(week);
+    application.plans.push(plan);
+    recordWeek(application, plan);
+  }
+  application.step = 3;
+  application.viewWeek = weeks - 1;
+  return validateBackup(application);
+}
+
+function recordWeek(application, plan, effort = 5) {
+  for (const day of plan.days) {
+    const tasks = day.tasks;
+    if (!tasks.length && !day.crossfit) continue;
+    application.logs[`${plan.index}-${day.index}`] = { saved: true,
+      checks: Object.fromEntries(tasks.map(task => [task.taskId, true])),
+      actual: Object.fromEntries(tasks.map(task => [task.taskId, task.test ? 20 : task.target])),
+      taskExertions: Object.fromEntries(tasks.map(task => [task.taskId, effort])),
+      taskFeedback: Object.fromEntries(tasks.filter(task => !task.test).map(task => [task.taskId, {
+        actualSets: task.setTargets ?? Array(task.sets).fill(task.reps), uninterrupted: true,
+        ...(task.restSeconds !== undefined ? { restSeconds: task.restSeconds } : {})
+      }])),
+      exertion: effort,
+      ...(day.crossfit ? { crossfit: { completed: false } } : {})
+    };
+  }
+}
+
+function options(application, overrides = {}) {
+  return { asOf: "2026-03-02", reference: { pulls: 100, pushes: 150, squats: 300 },
+    forecast: { pulls: 0, pushes: 0, squats: 0 }, readiness: { pulls: 1, pushes: 1, squats: 1 },
+    bandReference: { pushes: 30, squats: 40 }, ...overrides };
+}
+
+function tasksOf(preview, exercise, variant) {
+  return preview.plan.days.flatMap(day => day.tasks).filter(task => task.exercise === exercise &&
+    (variant === undefined || task.variant === variant));
+}
+
+test("Activation creates a new adaptive week without modifying old plans or records", () => {
+  const application = fixture();
+  const before = canonicalJSON(application);
+  const input = options(application);
+  const preview = previewNextAdaptiveWeek(application, input);
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.plan.engine, "adaptive-v2");
+  assert.equal(preview.plan.index, 1);
+  assert.equal(preview.plan.crossfitFactor, 1);
+  assert.deepEqual(tasksOf(preview, "pulls", "strict")[0].setTargets, [9, 9, 9]);
+  assert.deepEqual(tasksOf(preview, "pushes")[0].setTargets, [16, 16, 16]);
+  assert.ok(tasksOf(preview, "squats").some(task => task.setTargets.length === 1 && task.target === 56));
+  const next = applyNextAdaptiveWeek(application, preview, input.asOf);
+  assert.equal(canonicalJSON(application), before);
+  assert.deepEqual(next.plans[0], application.plans[0]);
+  assert.deepEqual(next.logs, application.logs);
+  assert.deepEqual(next.manualMaxima, application.manualMaxima);
+  assert.deepEqual(fromRecords(exportRecords(next), { step: next.step, viewWeek: next.viewWeek, selectedDay: next.selectedDay }), next);
+});
+
+test("Confirmed forecasts reserve weekly bodyweight budget while bands are independent", () => {
+  const application = fixture({ bands: true, crossfitDays: [1, 3, 5] });
+  const input = options(application, { reference: { pulls: 30, pushes: 50, squats: 100 },
+    forecast: { pulls: 10, pushes: 20, squats: 70 } });
+  const preview = previewNextAdaptiveWeek(application, input);
+  assert.equal(preview.status, "preview");
+  for (const exercise of ["pulls", "pushes", "squats"]) {
+    const total = tasksOf(preview, exercise).filter(task => task.variant !== "resisted").reduce((sum, task) => sum + task.target, 0);
+    assert.ok(total + input.forecast[exercise] <= Math.floor(input.reference[exercise] * 1.1 + 1e-8));
+  }
+  const band = tasksOf(preview, "pushes", "resisted")[0];
+  assert.equal(band.bandCode, application.settings.bands.pushes);
+  assert.ok(band.target <= 33);
+  assert.equal(tasksOf(preview, "pushes", "bodyweight").some(task => task.taskId.includes("strength")), false);
+  assert.equal(preview.plan.adaptation.bandReference.pushes, 30);
+  const deferred = previewNextAdaptiveWeek(application, { ...input, bandReference: { pushes: 0, squats: 0 } });
+  assert.equal(tasksOf(deferred, "pushes", "resisted").length, 0);
+});
+
+test("Missing references, readiness or enabled band budget prevent generation", () => {
+  const application = fixture({ bands: true });
+  assert.equal(previewNextAdaptiveWeek(application, { asOf: "2026-03-02" }).status, "needs-calibration");
+  assert.equal(previewNextAdaptiveWeek(application, options(application, { bandReference: {} })).status, "needs-calibration");
+  assert.throws(() => previewNextAdaptiveWeek(application, options(application, { forecast: { pulls: -1, pushes: 0, squats: 0 } })), RangeError);
+});
+
+test("Pain pauses only the affected movement; exact clearance eases return and new pain invalidates it", () => {
+  const application = fixture({ bands: true });
+  const day = application.plans[0].days.find(entry => entry.role === "strength");
+  const task = day.tasks.find(entry => entry.exercise === "pushes");
+  application.logs[`0-${day.index}`].taskFeedback[task.taskId].pain = true;
+  const paused = previewNextAdaptiveWeek(application, options(application));
+  assert.equal(tasksOf(paused, "pushes").length, 0);
+  assert.ok(tasksOf(paused, "pulls").length);
+  const clearance = inspectTrainingHistory(application).painEvents.pushes;
+  const input = options(application, { painClearance: { pushes: clearance } });
+  const cleared = previewNextAdaptiveWeek(application, input);
+  assert.equal(cleared.effective.pushes, .5);
+  assert.ok(tasksOf(cleared, "pushes").length);
+  assert.deepEqual(cleared.plan.adaptation.painClearance.pushes, clearance);
+  const next = applyNextAdaptiveWeek(application, cleared, input.asOf);
+  recordWeek(next, next.plans.at(-1));
+  const nextDay = next.plans.at(-1).days.find(entry => entry.tasks.some(item => item.exercise === "pushes"));
+  const nextTask = nextDay.tasks.find(item => item.exercise === "pushes");
+  next.logs[`1-${nextDay.index}`].taskFeedback[nextTask.taskId].pain = true;
+  const changed = previewNextAdaptiveWeek(next, options(next, { painClearance: { pushes: clearance } }));
+  assert.equal(tasksOf(changed, "pushes").length, 0);
+});
+
+test("Next-week generation never fills expired dates or silently prescribes a maximum test", () => {
+  const application = fixture({ weeks: 7, crossfitDays: [0, 1, 2, 4, 6] });
+  const preview = previewNextAdaptiveWeek(application, options(application, { asOf: "2026-04-23" }));
+  assert.equal(preview.plan.testWeek, false);
+  assert.ok(preview.plan.days.filter(day => day.date < "2026-04-23").every(day => day.tasks.length === 0));
+  assert.ok(preview.plan.days.flatMap(day => day.tasks).every(task => !task.test));
+  assert.ok(preview.plan.days.filter(day => day.tasks.length).length <= 2);
+});
+
+test("Stale or tampered next-week previews are refused", () => {
+  const application = fixture();
+  const input = options(application);
+  const preview = previewNextAdaptiveWeek(application, input);
+  const changed = structuredClone(application);
+  changed.baseline.pulls++;
+  assert.throws(() => applyNextAdaptiveWeek(changed, preview, input.asOf));
+  assert.throws(() => applyNextAdaptiveWeek(application, preview, "2026-03-03"));
+  const tampered = structuredClone(preview);
+  tampered.candidate.plans[0].rationale = "Changed";
+  assert.throws(() => applyNextAdaptiveWeek(application, tampered, input.asOf));
+});
+
+test("After two adaptive exposures resistance progresses only on the same chosen band", () => {
+  let application = fixture({ bands: true });
+  for (let count = 0; count < 4; count++) {
+    const input = options(application);
+    const preview = previewNextAdaptiveWeek(application, input);
+    application = applyNextAdaptiveWeek(application, preview, input.asOf);
+    recordWeek(application, application.plans.at(-1), 3);
+  }
+  const before = previewNextAdaptiveWeek(application, options(application));
+  const band = tasksOf(before, "pushes", "resisted")[0];
+  assert.equal(band.bandCode, "light");
+  application.settings.bands.pushes = "mediumLight";
+  application.settings.bandOverrideWeek = application.plans.length;
+  const changed = previewNextAdaptiveWeek(application, options(application));
+  const changedBand = tasksOf(changed, "pushes", "resisted")[0];
+  assert.equal(changedBand.bandCode, "mediumLight");
+  assert.equal(changedBand.target, 12);
+});
+
+test("Low readiness produces a deload and preserves independent movement budgets", () => {
+  const application = fixture();
+  const preview = previewNextAdaptiveWeek(application, options(application, { readiness: { pulls: .75, pushes: .5, squats: 1 } }));
+  assert.equal(preview.plan.deloadWeek, true);
+  assert.equal(preview.effective.pushes, .5);
+  assert.ok(preview.plan.days.flatMap(day => day.tasks).every(task => task.targetRPE === 5));
+});
