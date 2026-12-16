@@ -1,7 +1,8 @@
-import { validateBackup } from "./app-data.mjs";
+import { backupForExport, validateBackup } from "./app-data.mjs";
 import { initialApplication } from "./initial.mjs";
 
 const guestKey = "endurance_lab_personal_plan_v1";
+const protectedGuestKey = "endurance_lab_personal_plan_v2";
 const databaseName = "endurance-lab-sync-v1";
 
 export function loadGuest(serialized = guestBackupSource()) {
@@ -11,15 +12,15 @@ export function loadGuest(serialized = guestBackupSource()) {
 export async function saveGuest(application, expected, isCurrent) {
   const write = () => {
     if (!isCurrent() || guestBackupSource() !== expected) throw new StoreChangedError();
-    const serialized = JSON.stringify(application);
-    localStorage.setItem(guestKey, serialized);
+    const serialized = JSON.stringify(backupForExport(application));
+    localStorage.setItem(protectedGuestKey, serialized);
     return serialized;
   };
   return navigator.locks ? navigator.locks.request(guestKey, write) : write();
 }
 
 export function guestBackupSource() {
-  return localStorage.getItem(guestKey);
+  return localStorage.getItem(protectedGuestKey) ?? localStorage.getItem(guestKey);
 }
 
 function requestResult(request) {
@@ -29,10 +30,27 @@ function requestResult(request) {
   });
 }
 
+export class StorageUpgradeBlockedError extends Error {}
+
 function openDatabase() {
-  const request = indexedDB.open(databaseName, 1);
-  request.onupgradeneeded = () => request.result.createObjectStore("accounts");
-  return requestResult(request);
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(databaseName, 2);
+    let blocked = false;
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("accounts")) request.result.createObjectStore("accounts");
+    };
+    request.onblocked = () => {
+      blocked = true;
+      reject(new StorageUpgradeBlockedError("Close older Endurance Lab tabs"));
+    };
+    request.onsuccess = () => {
+      const database = request.result;
+      database.onversionchange = () => database.close();
+      if (blocked) database.close();
+      else resolve(database);
+    };
+    request.onerror = () => reject(request.error);
+  });
 }
 
 export class StoreChangedError extends Error {}
