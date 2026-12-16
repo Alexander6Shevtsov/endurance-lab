@@ -6,6 +6,7 @@ import { canonicalJSON, exportRecords, fromRecords, validateBackup } from "../sr
 import { inspectTrainingHistory } from "../src/adaptive-history.mjs";
 import { previewNextAdaptiveWeek, applyNextAdaptiveWeek } from "../src/adaptive-next-week.mjs";
 import { addDays } from "../src/shared.mjs";
+import { adviseCrossfitDay } from "../src/adaptive-crossfit-day.mjs";
 
 function fixture({ bands = false, weeks = 1, crossfitDays = [] } = {}) {
   const application = initialApplication();
@@ -248,4 +249,73 @@ test("Integrated adaptive calendar and persistence: 384 weeks across six traject
     }
   }
   assert.equal(totalWeeks, 384);
+});
+
+
+function crossfitDayFixture() {
+  const legacy = fixture({ crossfitDays: [1, 3, 5] });
+  const input = options(legacy, { reference: { pulls: 150, pushes: 200, squats: 400 } });
+  const application = applyNextAdaptiveWeek(legacy, previewNextAdaptiveWeek(legacy, input), input.asOf);
+  const plan = application.plans.at(-1);
+  const day = plan.days.find(entry => entry.crossfit && entry.tasks.length);
+  assert.ok(day);
+  return { application, plan, day, input: { week: plan.index, day: day.index, overlap: { pulls: true, pushes: false, squats: true } } };
+}
+
+function wodFeedback(overrides = {}) {
+  return { completed: true, rpe: 7, movements: {
+    pulls: { repetitions: 20, effort: 5 }, pushes: { repetitions: 0, effort: 0 },
+    squats: { repetitions: 40, effort: 8 }, ...overrides
+  } };
+}
+
+test("CrossFit day advice separates before and after without writing plans or records", () => {
+  const { application, input } = crossfitDayFixture();
+  const original = canonicalJSON(application);
+  const advice = adviseCrossfitDay(application, input);
+  assert.equal(advice.find(entry => entry.exercise === "pushes").phase, "before");
+  assert.equal(advice.find(entry => entry.exercise === "pulls").reason, "await-wod");
+  assert.equal(advice.find(entry => entry.exercise === "squats").total, 0);
+  assert.equal(canonicalJSON(application), original);
+});
+
+test("Actual CrossFit effort reduces remaining tasks independently, never increasing a set", () => {
+  const { application, input } = crossfitDayFixture();
+  const advice = adviseCrossfitDay(application, { ...input, crossfit: wodFeedback() });
+  const pulls = advice.find(entry => entry.exercise === "pulls");
+  const pushes = advice.find(entry => entry.exercise === "pushes");
+  const squats = advice.find(entry => entry.exercise === "squats");
+  assert.equal(pulls.phase, "after");
+  assert.equal(pulls.reason, "reduced");
+  assert.equal(pushes.reason, "hold");
+  assert.equal(squats.reason, "reduced");
+  assert.ok(squats.total <= squats.original.reduce((total, amount) => total + amount, 0) * .5);
+  for (const entry of advice) assert.ok(entry.setTargets.every((amount, position) => amount <= entry.original[position]));
+});
+
+test("Unknown, painful, extremely demanding and over-budget movements never receive extra work", () => {
+  const { application, input } = crossfitDayFixture();
+  const advice = adviseCrossfitDay(application, { ...input, crossfit: wodFeedback({
+    pulls: { repetitions: 30 }, pushes: { repetitions: 10, effort: 9 }, squats: { repetitions: 20, effort: 5, pain: true }
+  }) });
+  assert.deepEqual(advice.map(entry => entry.reason), ["unknown-wod", "high-effort", "pain"]);
+  assert.ok(advice.every(entry => entry.total === 0));
+  const excessive = adviseCrossfitDay(application, { ...input, crossfit: wodFeedback({ pulls: { repetitions: 999, effort: 4 } }) });
+  assert.equal(excessive[0].reason, "budget");
+  const heavy = adviseCrossfitDay(application, { ...input, crossfit: { ...wodFeedback(), rpe: 9 } });
+  assert.ok(heavy.every(entry => entry.reason === "high-effort" && entry.total === 0));
+});
+
+test("Entered profile results remain protected and forecast is not charged twice", () => {
+  const { application, input, plan, day } = crossfitDayFixture();
+  const task = day.tasks.find(entry => entry.exercise === "pulls");
+  const adjusted = structuredClone(application);
+  adjusted.plans[plan.index].adaptation.forecast.pulls = 40;
+  const before = adviseCrossfitDay(adjusted, { ...input, crossfit: wodFeedback() });
+  const within = adviseCrossfitDay(adjusted, { ...input, crossfit: wodFeedback({ pulls: { repetitions: 40, effort: 5 } }) });
+  assert.equal(before[0].total, within[0].total);
+  const recorded = adviseCrossfitDay(adjusted, { ...input, crossfit: wodFeedback(), recorded: { [task.taskId]: 0 } });
+  assert.equal(recorded[0].phase, "recorded");
+  assert.equal(recorded[0].total, 0);
+  assert.equal(adviseCrossfitDay(adjusted, { ...input, overlap: {} })[0].reason, "choose-overlap");
 });
