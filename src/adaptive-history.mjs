@@ -101,17 +101,22 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
     if (latest?.eligible && latest.repetitions > 0) referenceCandidates[exercise] = latest.repetitions;
   }
   const painEvents = Object.fromEntries(exercises.map(exercise => {
-    const events = [
-      ...history.filter(row => row.exercise === exercise && row.pain).map(row => ({ key: row.key, week: row.week, day: row.day })),
-      ...additional.filter(row => row.pain && (row.exercise === exercise || row.exercise === "other")).map(row => ({ key: row.key, week: row.week, day: row.day })),
-      ...crossfit.filter(row => row.completed !== false && (row.pain || row.movements?.[exercise]?.pain)).map(row => ({ key: `${row.week}-${row.day}/crossfit`, week: row.week, day: row.day }))
-    ];
-    return [exercise, events.map(event => {
-      const dayKey = `${event.week}-${event.day}`;
-      const source = event.key.endsWith("/crossfit") || history.some(row => row.key === event.key)
-        ? application.logs[dayKey] : application.customSessions[dayKey]?.find(entry => `${dayKey}/${entry.id}` === event.key);
-      return { key: event.key, fingerprint: canonicalJSON(source ?? null) };
-    })];
+    const profileEvents = history.filter(row => row.exercise === exercise && row.pain).map(row => {
+      const taskId = row.key.split("/")[1];
+      const log = application.logs[`${row.week}-${row.day}`];
+      return { key: `profile/${row.key}`, fingerprint: canonicalJSON({
+        updatedAt: log.updatedAt ?? null, pain: log.pain === true,
+        feedback: log.taskFeedback?.[taskId] ?? null, actual: log.actual?.[taskId] ?? null
+      }) };
+    });
+    const extraEvents = additional.filter(row => row.pain && (row.exercise === exercise || row.exercise === "other"))
+      .map(row => ({ key: `extra/${row.key}`, fingerprint: canonicalJSON(row) }));
+    const wodEvents = crossfit.filter(row => row.completed !== false && (row.pain || row.movements?.[exercise]?.pain))
+      .map(row => ({ key: `crossfit/${row.week}-${row.day}`, fingerprint: canonicalJSON({
+        updatedAt: application.logs[`${row.week}-${row.day}`]?.updatedAt ?? null,
+        pain: row.pain === true, movement: row.movements?.[exercise] ?? null
+      }) }));
+    return [exercise, [...profileEvents, ...extraEvents, ...wodEvents].sort((first, second) => first.key.localeCompare(second.key))];
   }));
   const painMovements = exercises.filter(exercise => painEvents[exercise].length > 0);
   const adaptationHistory = history.filter(row => row.role && row.variant !== "unknown" &&
