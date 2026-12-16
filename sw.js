@@ -1,11 +1,11 @@
 const cachePrefix = `endurance-lab-${self.registration.scope}-`;
 // Bump with each deployment that changes the local shell.
-const cacheName = `${cachePrefix}15`;
+const cacheName = `${cachePrefix}16`;
 const localAssets = [
   "./index.html", "./src/app.mjs", "./src/account-ui.mjs", "./src/app-data.mjs", "./src/cloud-cleanup.mjs",
   "./src/firebase-client.mjs", "./src/firebase-config.mjs", "./src/initial.mjs",
   "./src/local-store.mjs", "./src/shared.mjs", "./src/sync.mjs", "./src/training.mjs",
-  "./src/adaptive-crossfit-day.mjs", "./src/adaptive-training.mjs", "./src/adaptive-history.mjs", "./src/adaptive-workload.mjs", "./src/adaptive-pacing.mjs", "./src/adaptive-replan.mjs", "./src/adaptive-next-week.mjs", "./src/adaptive-weekly-volume.mjs"
+  "./src/adaptive-crossfit-day.mjs", "./src/adaptive-training.mjs", "./src/adaptive-history.mjs", "./src/adaptive-workload.mjs", "./src/adaptive-pacing.mjs", "./src/adaptive-replan.mjs", "./src/adaptive-next-week.mjs", "./src/adaptive-weekly-volume.mjs", "./src/progress-forecast.mjs"
 ].map(path => new URL(path, self.registration.scope).href);
 const firebaseAssets = ["app", "auth", "firestore"].map(name => `https://www.gstatic.com/firebasejs/12.7.0/firebase-${name}.js`);
 
