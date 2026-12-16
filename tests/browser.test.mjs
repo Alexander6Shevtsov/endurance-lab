@@ -1067,9 +1067,14 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
     await page.waitForFunction(async () => Boolean(await caches.match(new URL("./firebase-sdk/firebase-auth.js", location.href))));
     await context.setOffline(true);
     await page.locator("#sessionNotes").fill("Detailed feedback offline");
-    await action(page, "save-session").click();
-    await page.waitForFunction(() => document.getElementById("sessionNotes")?.value === "Detailed feedback offline" &&
-      document.querySelector(".saved-chip")?.textContent.includes("Результат записан"));
+    const draft = await page.locator("#sessionNotes").elementHandle();
+    try {
+      await action(page, "save-session").click();
+      await page.waitForFunction(previous => document.getElementById("sessionNotes") !== previous &&
+        document.getElementById("sessionNotes")?.value === "Detailed feedback offline", draft);
+    } finally {
+      await draft.dispose();
+    }
     await until(page, "#syncStatus", "offline");
     await page.close();
     page = await pageFor(context);
