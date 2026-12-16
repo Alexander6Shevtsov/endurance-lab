@@ -162,7 +162,8 @@ export function previewRemainingWeek(source, options = {}) {
       let replacement = null;
       if (bounded.length && entry.prescription) {
         replacement = materializeTask(entry.task, entry.prescription, bounded);
-        if (entry.task.restSeconds !== undefined && replacement.restSeconds !== undefined) replacement.restSeconds = Math.max(entry.task.restSeconds, replacement.restSeconds);
+        if (replacement.restSeconds !== undefined) replacement.restSeconds = Math.max(entry.task.restSeconds ?? 180, replacement.restSeconds);
+        if (entry.task.targetRPE != null) replacement.targetRPE = Math.min(entry.task.targetRPE, replacement.targetRPE);
         if (entry.task.targetCadence === undefined) delete replacement.targetCadence;
         else if (replacement.targetCadence !== undefined) replacement.targetCadence = Math.min(entry.task.targetCadence, replacement.targetCadence);
       }
