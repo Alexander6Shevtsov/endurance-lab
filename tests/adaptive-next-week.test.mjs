@@ -346,6 +346,11 @@ test("Confirmed reduced and paused daily prescriptions round-trip without miscla
   assert.deepEqual(completed.originalSetTargets, pulls.original);
   assert.equal(paused.status, "skipped");
   assert.equal(paused.actualTotal, 0);
+  const summary = createTraining(() => clean).summaryForWeek(plan.index);
+  assert.equal(summary.adjustedCount, 1);
+  assert.equal(summary.pausedCount, 1);
+  assert.equal(summary.checkedCount, 1);
+  assert.equal(summary.finished, 1);
   const prescription = prescribeTask({ exercise: "pulls", variant: completed.variant, role: completed.role, maximum: 25,
     week: plan.index + 1, history: [completed] });
   assert.equal(prescription.reason, "hold-after-adjustment");
