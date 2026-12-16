@@ -11,7 +11,7 @@ const techniques = { strict: "Строгие", kipping: "Kipping", butterfly: "B
 const reasonLabels = {
   "pain-review": "Боль: движение приостановлено", "maximum-unknown-or-too-low": "Уточни максимум",
   "weekly-volume-cap": "Лимит недельного объёма", "initial-calibration": "Калибровка по максимуму",
-  "two-easy-exposures": "Два лёгких выполнения", "reduced-readiness": "Снижение из-за усталости",
+  "two-easy-exposures": "Два лёгких выполнения", "reduced-readiness": "Снижение: восстановление или недостаток подтверждённых данных",
   "underperformance-or-high-effort": "Высокое усилие или недобор", "hold": "Закрепление нагрузки",
   "deload": "Разгрузка", "deload-with-fatigue": "Разгрузка и усталость",
   "skip-no-progression": "После пропуска", "return-after-gap": "Возвращение после перерыва",
