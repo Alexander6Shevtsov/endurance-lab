@@ -583,6 +583,44 @@ test("Холодный запуск при отказе Firebase CDN сохра�
   await context.close();
 });
 
+test("Отказ Firebase SDK после входа не открывает гостевую программу", { timeout: 45_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    let page = await pageFor(context);
+    const email = `restore-${Date.now()}@example.test`;
+    const password = "SyntheticPass123";
+    await page.goto(origin);
+    await preparePlan(page);
+    await signUp(page, email, password);
+    await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+    await accountAction(page, "verify").click();
+    await until(page, "#syncStatus", "synced");
+    await closeAccount(page);
+    await page.close();
+
+    await context.route("**/firebase-sdk/**", route => route.abort());
+    page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "restoring");
+    await accountMenu(page);
+    await page.getByText(/Сессия аккаунта не восстановлена/).waitFor();
+    assert.equal(await page.locator('[data-action="navigate"]').count(), 0);
+    assert.equal(await accountAction(page, "import").count(), 0);
+
+    await context.unroute("**/firebase-sdk/**");
+    await page.reload();
+    await until(page, "#syncStatus", "synced");
+    await accountMenu(page);
+    await page.getByText(email, { exact: true }).waitFor();
+    await accountAction(page, "sign-out").click();
+    await until(page, "#syncStatus", "local");
+    await closeAccount(page);
+    await action(page, "edit-maxima").waitFor();
+  } finally {
+    await context.close();
+  }
+});
+
 test("Две вкладки локального режима не перезаписывают сохранение друг друга", { timeout: 40_000 }, async () => {
   const context = await browser.newContext({ serviceWorkers: "block" });
   const first = await pageFor(context);
