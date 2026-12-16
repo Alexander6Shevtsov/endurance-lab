@@ -391,6 +391,7 @@ test("Auth и Firestore на двух устройствах, миграция, 
   const migrationPage = await pageFor(migrationDevice);
   const guestBackup = { ...cloudBackup, logs: { "0-6": { saved: true } } };
   await migrationPage.goto(origin);
+  await until(migrationPage, "#syncStatus", "local");
   await migrationPage.locator("#backupFile").setInputFiles({
     name: "compatible.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(guestBackup))
   });
