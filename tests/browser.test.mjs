@@ -1429,6 +1429,12 @@ test("Adaptive activation creates a new week after explicit calibration and sync
       return { plans: plans.documents.map(document => JSON.parse(document.fields.payload.stringValue)), results: results.documents.map(document => JSON.parse(document.fields.payload.stringValue)) };
     };
     const before = await getRecords();
+    await page.locator("details.history-collapse > summary").click();
+    await page.locator("#progressForecast").waitFor();
+    assert.ok((await page.locator("#progressForecast").textContent()).includes("Недостаточно сопоставимых замеров"));
+    assert.deepEqual(await getRecords(), before);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.locator("details.history-collapse > summary").click();
     await action(page, "activate-adaptive").click();
     for (const exercise of ["pulls", "pushes", "squats"]) {
       await page.locator(`[data-adaptive-reference="${exercise}"]`).fill("150");
