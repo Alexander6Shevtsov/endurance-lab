@@ -78,7 +78,7 @@ export function inspectProgressForecast(source, asOf) {
             feedback.dayPrescription || !validAmount(log.actual?.[task.taskId])) continue;
         if (task.exercise === "pulls" && task.variant !== technique) continue;
         if (task.exercise !== "pulls" && task.variant !== undefined && task.variant !== "bodyweight") continue;
-        measurements[task.exercise].push({ date: log.updatedAt?.slice(0, 10) ?? day.date, amount: log.actual[task.taskId] });
+        measurements[task.exercise].push({ date: day.date, amount: log.actual[task.taskId] });
       }
     }
   }
