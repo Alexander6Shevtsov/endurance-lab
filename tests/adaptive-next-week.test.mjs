@@ -168,3 +168,22 @@ test("Low readiness produces a deload and preserves independent movement budgets
   assert.equal(preview.effective.pushes, .5);
   assert.ok(preview.plan.days.flatMap(day => day.tasks).every(task => task.targetRPE === 5));
 });
+
+
+test("Interrupted and painful maximum attempts do not replace verified maxima", () => {
+  const application = fixture({ weeks: 8 });
+  const plan = application.plans.at(-1);
+  assert.equal(plan.testWeek, true);
+  for (const day of plan.days.filter(entry => entry.tasks.length)) {
+    const task = day.tasks[0];
+    const log = application.logs[`7-${day.index}`];
+    log.actual[task.taskId] = 100;
+    log.taskFeedback = { [task.taskId]: task.exercise === "pulls" ? { uninterrupted: false } :
+      task.exercise === "pushes" ? { pain: true } : { uninterrupted: true } };
+  }
+  const normalized = validateBackup(application);
+  const training = createTraining(() => normalized);
+  assert.deepEqual(training.currentMaxima(), { pulls: 25, pushes: 36, squats: 100 });
+  assert.deepEqual(training.maximumHistory().at(-1).maxima, { pulls: 25, pushes: 36, squats: 100 });
+  assert.equal(training.summaryForWeek(7).sessionsWithPain, 1);
+});
