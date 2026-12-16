@@ -678,3 +678,22 @@ test("Editing a historical control result does not make an old maximum appear re
   assert.equal(result.latest.date, day.date);
   assert.equal(result.status, "stale");
 });
+
+test("Pain takes priority over manual resistance review in same-day CrossFit guidance", () => {
+  const legacy = fixture({ bands: true, crossfitDays: [1, 3, 5] });
+  const input = options(legacy, { automaticVolume: true });
+  const application = applyNextAdaptiveWeek(legacy, previewNextAdaptiveWeek(legacy, input), input.asOf);
+  const plan = application.plans.at(-1);
+  const day = plan.days.find(entry => entry.crossfit && entry.tasks.some(task => task.variant === "resisted"));
+  assert.ok(day);
+  const task = day.tasks.find(entry => entry.variant === "resisted");
+  const overlap = { pulls: true, pushes: true, squats: true };
+  const ordinary = adviseCrossfitDay(application, { week: plan.index, day: day.index, overlap, crossfit: wodFeedback() });
+  assert.equal(ordinary.find(entry => entry.taskId === task.taskId).reason, "resistance-review");
+  const crossfit = wodFeedback({ [task.exercise]: { repetitions: 0, effort: 5, pain: true } });
+  const painful = adviseCrossfitDay(application, { week: plan.index, day: day.index, overlap, crossfit });
+  const warning = painful.find(entry => entry.taskId === task.taskId);
+  assert.equal(warning.reason, "resistance-pain");
+  assert.equal(warning.phase, "pause");
+  assert.equal(warning.total, 0);
+});
