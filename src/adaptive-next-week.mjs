@@ -140,7 +140,8 @@ export function previewNextAdaptiveWeek(source, options = {}) {
     const unrecorded = recent.some(row => row.status === "unknown" || row.status === "skipped");
     const justCleared = cleared[exercise] && !sameEvents(previous.adaptation?.painClearance?.[exercise], clearance[exercise]);
     effective[exercise] = Math.min(workload.movements[exercise].readiness, hard ? .9 : 1, unrecorded ? .9 : 1, justCleared ? .5 : 1);
-    allowProgress[exercise] = workload.movements[exercise].allowProgress && !hard && !unrecorded && !justCleared;
+    allowProgress[exercise] = workload.movements[exercise].allowProgress && !hard && !unrecorded && !justCleared &&
+      (!previous.engine || previous.deloadWeek || recent.some(row => row.engine === engine && row.status === "completed"));
   }
   const scheduledDeload = report.week % 16 === 3 || report.week % 16 === 11;
   const deload = Boolean(deloadRequested || scheduledDeload || exerciseKeys.filter(exercise => effective[exercise] <= .75).length >= 2);
