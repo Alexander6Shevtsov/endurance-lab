@@ -12,7 +12,9 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
   const variant = task.variant ?? (task.exercise === "pulls"
     ? task.taskId === "strength_strict" ? (task.description.includes("ассистированную") ? "unknown" : "strict") : legacyTechnique ?? "unknown"
     : task.strengthBand || task.bandCode !== "off" ? "resisted" : "bodyweight");
-  const setTargets = task.test ? [] : task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
+  const originalSetTargets = task.test ? [] : task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
+  const prescription = log?.saved && log.checks?.[task.taskId] === true ? log.taskFeedback?.[task.taskId]?.dayPrescription : undefined;
+  const setTargets = prescription?.setTargets ?? originalSetTargets;
   const target = setTargets.reduce((total, amount) => total + amount, 0);
   const checked = log?.saved === true && log.checks?.[task.taskId] === true;
   const observed = log?.actual?.[task.taskId];
@@ -21,7 +23,7 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
   const feedback = known ? log.taskFeedback?.[task.taskId] : undefined;
   const actualSets = feedback?.actualSets;
   const attained = feedback?.uninterrupted !== false && (actualSets && !task.test ? setTargets.every((amount, position) => actualSets[position] >= amount) : observed >= target);
-  const status = known ? attained ? "completed" : "partial" : skipped ? "skipped" : "unknown";
+  const status = known ? prescription?.phase === "pause" ? "skipped" : attained ? "completed" : "partial" : skipped ? "skipped" : "unknown";
   const rpe = log?.saved && known ? log.taskExertions?.[task.taskId] : undefined;
   return {
     key: `${plan.index}-${day.index}/${task.taskId}`,
@@ -29,6 +31,7 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
     ...(plan.engine ? { engine: plan.engine } : {}),
     weekType: plan.testWeek ? "test" : plan.deloadWeek ? "deload" : "work",
     setTargets, status,
+    ...(prescription ? { dayPrescription: prescription, originalSetTargets, adjusted: prescription.reason !== "hold", phase: prescription.phase } : {}),
     ...(known ? { actualTotal: observed } : {}),
     ...(actualSets ? { actualSets } : {}),
     ...(feedback?.restSeconds !== undefined ? { restSeconds: feedback.restSeconds } : {}),
