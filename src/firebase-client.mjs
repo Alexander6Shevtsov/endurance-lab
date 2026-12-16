@@ -18,8 +18,8 @@ const encoder = new TextEncoder();
 const programPattern = /^[a-f0-9-]{36}_[a-f0-9]{32}$/;
 const operationPattern = /^[a-f0-9-]{36}$/;
 const receiptLimit = 32;
-const supportedSchemas = [1, 2];
-const writeSchema = 2;
+const supportedSchemas = [1, 2, 3];
+const writeSchema = 3;
 
 function readManifest(snapshot) {
   if (!snapshot.exists()) return null;
