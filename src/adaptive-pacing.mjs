@@ -23,7 +23,7 @@ function sameTargets(first, second) {
 }
 
 function easyDetailed(record) {
-  return record?.status === "completed" && !record.pain && record.uninterrupted === true &&
+  return record?.status === "completed" && !record.pain && !record.adjusted && record.phase !== "after" && record.uninterrupted === true &&
     integerBetween(record.rpe, 1, 6) && Array.isArray(record.setTargets) && record.setTargets.length > 0 &&
     Array.isArray(record.actualSets) && record.actualSets.length === record.setTargets.length &&
     record.setTargets.every((target, position) => integerBetween(record.actualSets[position], target, 9999));
@@ -39,7 +39,7 @@ export function adaptPacing({ role, setTargets, comparable, week, defaultRest, a
   let restSeconds = priorRest;
   let targetCadence = priorCadence;
   let pacingReason = "hold";
-  const observed = measuredCadence(latest);
+  const observed = latest?.adjusted || latest?.phase === "after" ? null : measuredCadence(latest);
   const recent = latest && latest.week >= week - 4;
   const difficult = recent && latest.status !== "unknown" && latest.status !== "skipped" &&
     (latest.status === "partial" || latest.rpe >= 9 || latest.uninterrupted === false);
