@@ -29,7 +29,7 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
   if (!selected?.crossfit || !selected.tasks.length || plan.engine !== "adaptive-v2" || plan.testWeek) return null;
   const report = inspectTrainingHistory(application);
   const currentLog = application.logs[`${week}-${day}`];
-  const currentWod = crossfit ?? currentLog?.crossfit;
+  const currentWod = crossfit === undefined ? currentLog?.crossfit : crossfit;
   const advice = [];
   for (const exercise of exerciseKeys) {
     const tasks = selected.tasks.filter(task => task.exercise === exercise);
@@ -45,7 +45,7 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
     for (const otherDay of plan.days) {
       const log = application.logs[`${week}-${otherDay.index}`];
       for (const task of otherDay.tasks.filter(entry => entry.exercise === exercise && comparable(entry))) {
-        if (otherDay.index === day && !recorded[task.taskId] && log?.checks?.[task.taskId] !== true) continue;
+        if (otherDay.index === day && !Object.hasOwn(recorded, task.taskId) && log?.checks?.[task.taskId] !== true) continue;
         const actual = otherDay.index === day && validReps(recorded[task.taskId]) ? recorded[task.taskId] : log?.checks?.[task.taskId] === true && validReps(log.actual?.[task.taskId]) ? log.actual[task.taskId] : task.target;
         budget = Math.max(0, budget - Math.max(actual, task.target));
       }
@@ -63,7 +63,7 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
       if (overlap[exercise] !== true && overlap[exercise] !== false) { advice.push(result("review", "choose-overlap")); continue; }
       const after = overlap[exercise] || currentWod?.completed === true;
       if (after && currentWod?.completed !== true && currentWod?.completed !== false) { advice.push(result("after", "await-wod")); continue; }
-      if (currentWod?.completed === true && (!validEffort(movement?.effort) || !validReps(movement?.repetitions))) { advice.push(result("review", "unknown-wod")); continue; }
+      if (currentWod?.completed === true && (!validEffort(currentWod.rpe) || currentWod.rpe === 0 || !validEffort(movement?.effort) || !validReps(movement?.repetitions))) { advice.push(result("review", "unknown-wod")); continue; }
       const effort = currentWod?.completed === true ? movement.effort : 0;
       if (effort >= 9 || currentWod?.completed === true && currentWod.rpe >= 9) { advice.push(result("pause", "high-effort")); continue; }
       if (!comparable(task)) { advice.push(result("review", "resistance-review")); continue; }
