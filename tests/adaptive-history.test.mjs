@@ -150,3 +150,25 @@ test("Unknown recent feedback blocks promotion even after two easy older weeks",
   assert.equal(result.reason, "hold");
   assert.equal(result.total, recent.tasks[0].target);
 });
+
+
+test("New feedback distinguishes incomplete sets, movement pain and actual technique", () => {
+  const application = fixture();
+  const day = strengthDay(application);
+  const task = day.tasks[0];
+  Object.assign(task, { sets: 3, reps: 6, target: 16, setTargets: [6, 5, 5], variant: "strict" });
+  const log = application.logs[`0-${day.index}`];
+  log.actual[task.taskId] = 16;
+  log.taskExertions = { [task.taskId]: 3 };
+  log.taskFeedback = { [task.taskId]: { actualSets: [8, 5, 3], restSeconds: 100, activeSeconds: 40, pain: true } };
+  const report = inspectTrainingHistory(application);
+  const row = report.history.find(entry => entry.key.endsWith("/strength_strict"));
+  assert.deepEqual(row.actualSets, [8, 5, 3]);
+  assert.deepEqual(row.setTargets, [6, 5, 5]);
+  assert.equal(row.status, "partial");
+  assert.equal(row.rpe, 3);
+  assert.equal(row.restSeconds, 100);
+  assert.equal(row.activeSeconds, 40);
+  assert.deepEqual(report.painMovements, ["pulls"]);
+  assert.ok(report.history.some(entry => entry.exercise === "pushes" && !entry.pain));
+});
