@@ -1013,3 +1013,77 @@ test("Повреждённый манифест Firestore сохраняет л�
   assert.equal(JSON.parse(results.documents[0].fields.payload.stringValue).notes, "Локальная запись при повреждённом манифесте");
   await context.close();
 });
+
+
+test("Detailed exercise feedback syncs across devices and survives an offline restart", { timeout: 75_000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
+  const peer = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    let page = await pageFor(context);
+    const second = await pageFor(peer);
+    const email = `sets-${Date.now()}@example.test`;
+    const password = "SyntheticPass123";
+    await page.goto(origin);
+    await signUp(page, email, password);
+    await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+    await accountAction(page, "verify").click();
+    await until(page, "#syncStatus", "synced");
+    await closeAccount(page);
+    await preparePlan(page);
+    await trainingDay(page);
+    const task = page.locator(".task-row").first();
+    const taskId = await task.locator("[data-task-check]").getAttribute("data-task-check");
+    await task.locator("[data-task-check]").check();
+    await task.locator("summary").click();
+    const fields = task.locator("[data-task-set]");
+    const count = await fields.count();
+    assert.ok(count > 1);
+    const actualSets = Array.from({ length: count }, (_, position) => position + 2);
+    for (let position = 0; position < count; position++) await fields.nth(position).fill(String(actualSets[position]));
+    const total = actualSets.reduce((sum, amount) => sum + amount, 0);
+    await until(page, `[data-task-actual="${taskId}"]`, String(total));
+    await task.locator("[data-task-effort]").selectOption("3");
+    await task.locator("[data-task-rest]").fill("140");
+    await task.locator("[data-task-time]").fill("45");
+    await task.locator("[data-task-pain]").check();
+    await page.locator("#sessionExertion").selectOption("4");
+    await page.locator("#sessionNotes").fill("Detailed feedback");
+    await action(page, "save-session").click();
+    await page.getByText("✓ Результат записан").waitFor();
+    await until(page, "#syncStatus", "synced");
+    await second.goto(origin);
+    await signIn(second, email, password);
+    await trainingDay(second);
+    async function checkFeedback(current) {
+      const row = current.locator(`[data-task-set="${taskId}"]`);
+      assert.deepEqual(await row.evaluateAll(nodes => nodes.map(node => Number(node.value))), actualSets);
+      await until(current, `[data-task-effort="${taskId}"]`, "3");
+      await until(current, `[data-task-rest="${taskId}"]`, "140");
+      await until(current, `[data-task-time="${taskId}"]`, "45");
+      assert.equal(await current.locator(`[data-task-pain="${taskId}"]`).isChecked(), true);
+      await until(current, `[data-task-actual="${taskId}"]`, String(total));
+    }
+    await checkFeedback(second);
+    await page.waitForFunction(async () => Boolean(await caches.match(new URL("./firebase-sdk/firebase-auth.js", location.href))));
+    await context.setOffline(true);
+    await page.locator("#sessionNotes").fill("Detailed feedback offline");
+    await action(page, "save-session").click();
+    await page.waitForFunction(() => document.getElementById("sessionNotes")?.value === "Detailed feedback offline" &&
+      document.querySelector(".saved-chip")?.textContent.includes("Результат записан"));
+    await until(page, "#syncStatus", "offline");
+    await page.close();
+    page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "offline");
+    await trainingDay(page);
+    await checkFeedback(page);
+    await until(page, "#sessionNotes", "Detailed feedback offline");
+    await context.setOffline(false);
+    await until(page, "#syncStatus", "synced");
+    await until(second, "#sessionNotes", "Detailed feedback offline");
+    await checkFeedback(second);
+  } finally {
+    await context.close();
+    await peer.close();
+  }
+});
