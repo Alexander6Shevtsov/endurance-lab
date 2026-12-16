@@ -905,7 +905,7 @@ test("Очистка с двух устройств защищает истор�
   await accountAction(page, "cleanup-backup").click();
   const backup = JSON.parse(await readFile(await (await downloadEvent).path(), "utf8"));
   assert.equal(backup.program, archive);
-  assert.equal(backup.backup.version, 1);
+  assert.equal(backup.backup.version, 2);
   assert.ok(backup.records["profile/goals"]);
 
   await peer.goto(origin);
