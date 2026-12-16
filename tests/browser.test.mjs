@@ -1431,6 +1431,12 @@ test("Adaptive activation creates a new week after explicit calibration and sync
       if (await band.count()) await band.fill("30");
     }
     await page.locator("#adaptiveAcknowledged").check();
+    await page.locator('[data-adaptive-forecast="pushes"]').fill("");
+    await action(page, "preview-adaptive").click();
+    await page.locator("#adaptiveValidation").waitFor();
+    assert.equal(await page.locator('[data-adaptive-forecast="pushes"]').getAttribute("aria-invalid"), "true");
+    assert.ok((await page.locator("#adaptiveValidation").textContent()).includes("прогноз дополнительных повторений"));
+    await page.locator('[data-adaptive-forecast="pushes"]').fill("0");
     await action(page, "preview-adaptive").click();
     await action(page, "apply-adaptive").waitFor();
     assert.deepEqual(await getRecords(), before);
