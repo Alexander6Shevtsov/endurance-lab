@@ -8,7 +8,7 @@ import { previewNextAdaptiveWeek, applyNextAdaptiveWeek } from "../src/adaptive-
 import { addDays } from "../src/shared.mjs";
 import { adviseCrossfitDay } from "../src/adaptive-crossfit-day.mjs";
 import { prescribeTask } from "../src/adaptive-training.mjs";
-import { estimateWeeklyVolume } from "../src/adaptive-weekly-volume.mjs";
+import { assessDeload, estimateWeeklyVolume } from "../src/adaptive-weekly-volume.mjs";
 
 function fixture({ bands = false, weeks = 1, crossfitDays = [] } = {}) {
   const application = initialApplication();
@@ -504,4 +504,70 @@ test("Automatic weekly budgets remain bounded over 72 adaptive weeks with CrossF
     }
   }
   assert.equal(totalWeeks, 72);
+});
+
+function fatigueReport() {
+  return { week: 2, history: [0, 1].flatMap(week => ["pulls", "pushes"].map(exercise => ({
+    week, exercise, weekType: "work", status: "completed", actualTotal: 20, rpe: 9
+  }))), crossfit: [], additional: [] };
+}
+
+function deloadFor(report, overrides = {}) {
+  return assessDeload({ report, readiness: { pulls: 1, pushes: 1, squats: 1 },
+    completedWorkWeeks: true, ...overrides });
+}
+
+test("Recurring measured fatigue in two movements triggers deload without a calendar trigger", () => {
+  const result = deloadFor(fatigueReport());
+  assert.equal(result.deload, true);
+  assert.equal(result.reason, "accumulated-fatigue");
+  assert.deepEqual(result.movements, ["pulls", "pushes"]);
+});
+
+test("Missing, skipped, paused and merely adjusted work cannot manufacture accumulating fatigue", () => {
+  for (const change of [{ status: "unknown" }, { status: "skipped" },
+    { phase: "pause", actualTotal: 0 }, { rpe: 5, adjusted: true },
+    { rpe: undefined }]) {
+    const report = fatigueReport();
+    Object.assign(report.history[3], change);
+    assert.equal(deloadFor(report).deload, false);
+  }
+  assert.equal(deloadFor(fatigueReport(), { completedWorkWeeks: false }).deload, false);
+});
+
+test("Repeated high systemic WOD effort is independent of movement counts and ignores uncompleted sessions", () => {
+  const report = { week: 2, history: [], additional: [],
+    crossfit: [0, 1].flatMap(week => [1, 3].map(day => ({ week, day, completed: true, rpe: 9 }))) };
+  assert.equal(deloadFor(report).reason, "accumulated-fatigue");
+  report.crossfit[3].completed = false;
+  assert.equal(deloadFor(report).deload, false);
+});
+
+test("Current severe readiness, requested and calendar deloads have explicit reasons", () => {
+  const report = { week: 2, history: [], crossfit: [], additional: [] };
+  assert.equal(deloadFor(report, { readiness: { pulls: .75, pushes: .5, squats: 1 } }).reason, "severe-readiness");
+  assert.equal(deloadFor(report, { readiness: { pulls: .75, pushes: 1, squats: 1 } }).reason, "none");
+  assert.equal(deloadFor(report, { requested: true, scheduled: true }).reason, "requested");
+  assert.equal(deloadFor(report, { scheduled: true }).reason, "scheduled");
+});
+
+test("Integrated accumulated-fatigue deload stores its explanation and protects the baseline and history", () => {
+  const application = fixture({ weeks: 2 });
+  for (const plan of application.plans) recordWeek(application, plan, 9);
+  const input = options(application, { automaticVolume: true, asOf: addDays(application.plans.at(-1).startDate, 7) });
+  const preview = previewNextAdaptiveWeek(application, input);
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.deloadAssessment.reason, "accumulated-fatigue");
+  assert.equal(preview.plan.deloadWeek, true);
+  assert.deepEqual(preview.plan.adaptation.reference, input.reference);
+  assert.deepEqual(preview.plan.adaptation.weeklyCeiling, { pulls: 60, pushes: 90, squats: 180 });
+  assert.match(preview.plan.rationale, /две рабочие недели/);
+  assert.ok(preview.plan.days.flatMap(day => day.tasks).every(task => task.targetRPE === 5));
+  const next = applyNextAdaptiveWeek(application, preview, input.asOf);
+  assert.deepEqual(next.plans.slice(0, -1), application.plans);
+  assert.deepEqual(next.logs, application.logs);
+  assert.equal(fromRecords(exportRecords(next)).plans.at(-1).rationale, preview.plan.rationale);
+  recordWeek(next, next.plans.at(-1), 5);
+  const later = previewNextAdaptiveWeek(next, { ...input, asOf: addDays(next.plans.at(-1).startDate, 7) });
+  assert.notEqual(later.deloadAssessment.reason, "accumulated-fatigue");
 });
