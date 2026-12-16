@@ -48,7 +48,7 @@ function measured(record) {
 
 function easy(record) {
   const performance = measured(record);
-  return Boolean(performance?.complete && !record.pain && !record.adjusted && record.phase !== "after" &&
+  return Boolean(performance?.complete && !record.pain && !record.adjusted && record.phase !== "after" && !record.adjusted && record.phase !== "after" &&
     (record.role !== "long" || record.uninterrupted === true) &&
     (record.plannedCadence == null || (measuredCadence(record) ?? 0) >= record.plannedCadence) &&
     (record.plannedRestSeconds == null || (Number.isInteger(record.restSeconds) && record.restSeconds <= record.plannedRestSeconds)) &&
@@ -99,7 +99,7 @@ export function prescribeTask({ exercise, variant, role, maximum, week, history 
     } else if (latest.adjusted && performance?.complete && !(latest.rpe >= 9)) {
       reason = "hold-after-adjustment";
     } else if (performance && (!performance.complete || latest.rpe >= 9)) {
-      const multiplier = latest.rpe === 10 || performance.total < previousTotal * .8 ? .8 : .9;
+      const multiplier = latest.rpe === 10 || performance.total < performance.target * .8 ? .8 : .9;
       total = Math.min(Math.floor(previousTotal * multiplier), performance.total);
       if (!performance.complete && performance.detailed) {
         const shortest = Math.min(...performanceRecordSets(latest));
