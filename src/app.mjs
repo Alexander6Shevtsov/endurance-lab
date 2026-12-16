@@ -5,6 +5,7 @@ import { previewRemainingWeek, applyRemainingWeek } from "./adaptive-replan.mjs"
 import { inspectTrainingHistory } from "./adaptive-history.mjs";
 import { previewNextAdaptiveWeek, applyNextAdaptiveWeek, adaptationReason } from "./adaptive-next-week.mjs";
 import { deloadReasonLabel, weeklyVolumeReason } from "./adaptive-weekly-volume.mjs";
+import { inspectProgressForecast, forecastStatusLabel } from "./progress-forecast.mjs";
 import { initialApplication } from "./initial.mjs";
 import { backupForExport, backupLimit, validateBackup } from "./app-data.mjs";
 import { guestBackupSource, loadGuest, saveGuest, StoreChangedError } from "./local-store.mjs";
@@ -499,6 +500,19 @@ function renderChart(){
   }).join("");
   return `<section class="chart-panel"><div class="chart-heading"><div><h3>Динамика подтверждённых максимумов</h3><p>Процент от цели · обновляется после контрольных тестов или ручного ввода</p></div><div class="chart-legend">${exerciseKeys.map(exerciseKey=>`<span><i class="legend-color" style="background:${exerciseInfo[exerciseKey].color}"></i>${exerciseInfo[exerciseKey].short}</span>`).join("")}</div></div><div class="chart-container"><svg viewBox="0 0 ${size.width} ${size.height}" role="img" aria-label="График подтверждённых максимумов относительно целей по неделям">${gridLines}${ticks}${lines}</svg></div><div class="history-note">Линии соединяют только зарегистрированные результаты. Между тестами значение остаётся последним подтверждённым, а не прогнозом.</div></section>`;
 }
+function renderProgressForecast(){
+  const forecast=inspectProgressForecast(application,localISOString(new Date()));
+  const techniqueLabel={strict:"строгие",kipping:"Kipping",butterfly:"Butterfly"}[forecast.technique];
+  const rows=exerciseKeys.map(exercise=>{
+    const movement=forecast.movements[exercise];
+    const current=movement.latest?movement.latest.amount+" / "+movement.goal+" · "+formatDate(movement.latest.date):"Исходный ориентир: "+movement.baseline+" / "+movement.goal;
+    const checkpoints=movement.checkpoints.map(point=>`<div class="mini-stat"><span>Через ${point.weeks} нед. от замера</span><strong>${point.low===point.high?point.low:point.low+"–"+point.high}</strong></div>`).join("");
+    const window=movement.goalWindow;
+    const timing=movement.status==="scenario"?(window?`Условный срок: ${window.earliest===window.latest?window.latest:window.earliest+"–"+window.latest} нед. от замера.`:"Цель за пределами 12-недельного сценария; срок не рассчитывается."):"";
+    return `<div class="custom-section"><h4>${exerciseInfo[exercise].short}${exercise==="pulls"?" · "+techniqueLabel:""}</h4><p>${escapeHTML(current)}</p><p class="light-note">${escapeHTML(forecastStatusLabel(movement.status))} · замеров за 112 дней: ${movement.observations}.</p>${checkpoints}${timing?`<p class="light-note">${escapeHTML(timing)}</p>`:""}</div>`;
+  }).join("");
+  return `<section class="chart-panel" id="progressForecast"><div class="chart-heading"><div><h3>Сценарий достижения цели</h3><p>До 12 недель от последнего сопоставимого замера. Не гарантия результата и не назначение нагрузки.</p></div></div><p class="light-note">Нужно минимум три замера за период от 28 дней. Используются введённые проверенные максимумы и подходящие контрольные подходы без резинок, боли и пауз. Обычные тренировочные повторения не считаются максимумами.</p>${rows}${forecast.strictPulls!==null?`<p class="light-note">Строгие подтягивания: отдельный текущий ориентир ${forecast.strictPulls}. История строгих максимумов для независимого прогноза не сохраняется; сценарий подтягиваний выше относится только к выбранной технике ${techniqueLabel}.</p>`:""}</section>`;
+}
 function renderDashboard(){
   const plan=application.plans[application.viewWeek];
   if(!plan)return renderIntroduction();
@@ -514,7 +528,7 @@ function renderDashboard(){
   ${!plan.testWeek&&!plan.deloadWeek?`<div class="info-box" style="margin-top:14px"><strong>Силовой день:</strong> ${strengthSummary}. ${plan.engine?"Сопротивление выбирается вручную, повторения адаптируются отдельно.":"RPE 7–8; повышение резинки только после двух успешных тренировок на верхней границе диапазона."} Силовая работа <strong>заменяет</strong> аналогичные упражнения WOD.</div>`:""}
   ${last&&!plan.testWeek&&plan.days.some(day=>day.date>localISOString(new Date())&&day.tasks.length)?`<section class="chart-panel next-week-panel"><div><h3>Корректировка текущей недели</h3><p class="light-note">Учитывай дополнительную нагрузку и восстановление. Только будущие дни без записей.</p></div><button type="button" class="secondary-button" data-action="replan-week">Пересчитать остаток недели</button></section>`:""}
   ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">${plan.engine?"Engine 2.1: автоматический объём, подтверждение восстановления и прогноза нагрузки.":summary.finished<summary.required?"Не все занятия отмечены: следующая нагрузка станет легче.":"Повторы, RPE, CrossFit и дополнительные упражнения будут учтены."}</p></div><div class="dashboard-actions">${!plan.engine?`<button type="button" class="secondary-button" data-action="activate-adaptive">Перейти на Engine 2.0</button>`:""}<button type="button" class="primary-button" data-action="generate-next">Сформировать неделю ${plan.weekNumber+1} ↗</button></div></section>`:""}
-  <details class="history-collapse"><summary>История и график прогресса</summary>${renderLongHistory()}${renderChart()}</details>
+  <details class="history-collapse"><summary>История и график прогресса</summary>${renderLongHistory()}${renderChart()}${renderProgressForecast()}</details>
   <div class="toolbar"><button class="ghost-button small-button" data-action="export-backup">↓ Резервная копия</button><button class="ghost-button small-button" data-action="import-backup">↑ Импорт</button><button class="ghost-button small-button" data-action="print-plan">⎙ Печать</button><button class="ghost-button small-button" data-action="reset-all">Сбросить программу</button></div>
   <div class="footer"><span>Прогрессия — консервативная тренировочная эвристика. При боли или ухудшении техники нагрузку уменьшают.</span></div>`;
 }
