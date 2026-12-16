@@ -89,6 +89,16 @@ Account revisions require synchronized state and an exact previous record snapsh
 
 The legacy next-week generator is still active; the adaptive next-week activation, resistance-specific handling, confirmed readiness and forecast input for new weeks, pain-event clearance, and real-device validation remain pending.
 
+## Activation of Engine 2.0
+
+The existing program retains its historical plans and results. The latest legacy week offers an explicit transition action; once a new adaptive week is confirmed, subsequent week generation uses Engine 2.0. New programs initially retain the legacy onboarding week. A preview requires confirmed tolerated unresisted weekly volume, additional-volume forecast, per-movement readiness, optional cadence goals, and a separate reference for each enabled band. Maxima displayed in the preview require athlete confirmation; they can be updated via the existing maxima dialog. Legacy task prescriptions are not treated as directly equivalent adaptive role doses. The transition uses maximum-based calibration within confirmed budgets and reduces readiness after recent incomplete or difficult work.
+
+The selected band code is never increased automatically. The resistance-specific strength slot uses its own reference, same-band history and explicit detailed easy observations. Zero reference defers that slot. The band budget is the available tolerated volume after other resisted activity; it is not an equivalence conversion. Future bodyweight tasks can be reduced independently of preserved band tasks in an adaptive week. Midweek automatic band dose changes are not implemented except removing future painful movements.
+
+Pain clearance records exact event keys and fingerprints. A new or edited painful result invalidates an earlier clearance. The athlete explicitly confirms resolved symptoms and readiness to return; the first cleared week uses a readiness ceiling of 0.5 for that movement. Persistent symptoms require review instead of forcing progression. The weekly preview uses the existing calendar slot selection without generating automatic maximum attempts, respects past dates, and schedules deloads on fixed recovery weeks, by explicit request, or when two or more movement readiness factors are at most 0.75. Maxima must be updated through the manual maximum workflow. Historical calendar dates and results are preserved by activation; explicit existing settings reset/reschedule actions retain their prior semantics.
+
+Adaptive metadata is included in the validated plan record. Creation uses the guarded synchronization and stale-preview checks. Tests cover activation, workload budgets, bands, clearance, calendar behavior, backup/record round trips and cross-device sync. The existing legacy training generator remains available for the legacy path and its exact 384-week regression comparison. Final CI, manual Safari/iPhone checks and practical calibration are required before production release.
+
 ## Before integration
 
 1. Inspect and normalize actual legacy training history; do not infer missing set splits or exercise RPE from session RPE. Keep existing plans and data unchanged. Confirm reference volume, handling of unverified maxima, and transition calibration.
