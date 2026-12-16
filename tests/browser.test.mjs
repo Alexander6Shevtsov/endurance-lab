@@ -1464,6 +1464,17 @@ test("Adaptive activation creates a new week after explicit calibration and sync
     await action(second, "generate-next").click();
     await second.locator("#adaptiveForm").waitFor();
     assert.equal(await second.locator('[data-adaptive-reference="pulls"]').inputValue(), "150");
+    for (const exercise of ["pulls", "pushes", "squats"]) {
+      await second.locator(`[data-adaptive-forecast="${exercise}"]`).fill("0");
+      await second.locator(`[data-adaptive-readiness="${exercise}"]`).selectOption("1");
+      const bandField = second.locator(`[data-adaptive-band="${exercise}"]`);
+      if (await bandField.count()) await bandField.fill("30");
+    }
+    await second.locator("#adaptiveDeload").check();
+    await second.locator("#adaptiveAcknowledged").check();
+    await action(second, "preview-adaptive").click();
+    await second.getByText(/^Разгрузка по запросу\./).waitFor();
+    assert.deepEqual(await getRecords(), after);
     await action(second, "close-dialog").click();
     await trainingDay(page);
     const check = page.locator("[data-task-check]").first();
