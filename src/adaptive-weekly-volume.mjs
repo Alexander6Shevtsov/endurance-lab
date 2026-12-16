@@ -57,6 +57,49 @@ export function estimateWeeklyVolume({ report, exercise, baseline, readiness = 1
   return finish(reference, reference, reference === baseline ? "hold" : reserve ? "reserve-increase" : "increase");
 }
 
+
+export const deloadPolicy = Object.freeze({
+  highEffort: 9, affectedMovements: 2, heavyCrossfitSessions: 2, severeReadiness: .75
+});
+
+function fatigueEvidence(report, week) {
+  const high = value => Number.isInteger(value) && value >= deloadPolicy.highEffort && value <= 10;
+  const profile = report.history.filter(row => row.week === week && row.weekType === "work" &&
+    (row.status === "completed" || row.status === "partial") && Number.isSafeInteger(row.actualTotal) &&
+    row.actualTotal > 0 && row.phase !== "pause" && high(row.rpe));
+  const crossfit = report.crossfit.filter(row => row.week === week && row.completed === true);
+  const additional = report.additional.filter(row => row.week === week && row.repetitions > 0 && high(row.rpe));
+  const movements = ["pulls", "pushes", "squats"].filter(exercise =>
+    profile.some(row => row.exercise === exercise) ||
+    crossfit.some(row => high(row.movements?.[exercise]?.effort)) ||
+    additional.some(row => row.exercise === exercise));
+  return { movements, systemic: crossfit.filter(row => high(row.rpe)).length >= deloadPolicy.heavyCrossfitSessions };
+}
+
+export function assessDeload({ report, readiness, requested = false, scheduled = false,
+  completedWorkWeeks = false }) {
+  const severe = ["pulls", "pushes", "squats"].filter(exercise => readiness[exercise] <= deloadPolicy.severeReadiness);
+  const result = (reason, movements = []) => ({ deload: reason !== "none", reason, movements });
+  if (requested) return result("requested");
+  if (severe.length >= deloadPolicy.affectedMovements) return result("severe-readiness", severe);
+  if (completedWorkWeeks && report.week >= 2) {
+    const latest = fatigueEvidence(report, report.week - 1);
+    const previous = fatigueEvidence(report, report.week - 2);
+    const repeated = latest.movements.filter(exercise => previous.movements.includes(exercise));
+    if (repeated.length >= deloadPolicy.affectedMovements || latest.systemic && previous.systemic)
+      return result("accumulated-fatigue", repeated);
+  }
+  return result(scheduled ? "scheduled" : "none");
+}
+
+export const deloadReasonLabel = reason => ({
+  requested: "Разгрузка по запросу",
+  "severe-readiness": "Разгрузка: выраженная усталость в нескольких движениях",
+  "accumulated-fatigue": "Разгрузка: повторяющиеся признаки высокой нагрузки за две рабочие недели",
+  scheduled: "Плановая разгрузка",
+  none: "Обычная неделя"
+}[reason] ?? "Разгрузка");
+
 export const weeklyVolumeReason = reason => ({
   pain: "Боль: движение на паузе", return: "Осторожное возвращение", deload: "Разгрузка",
   "severe-fatigue": "Выраженная усталость", "moderate-fatigue": "Усталость или высокое усилие",
