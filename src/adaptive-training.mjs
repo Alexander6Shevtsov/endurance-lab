@@ -48,7 +48,7 @@ function measured(record) {
 
 function easy(record) {
   const performance = measured(record);
-  return Boolean(performance?.complete && !record.pain &&
+  return Boolean(performance?.complete && !record.pain && !record.adjusted && record.phase !== "after" &&
     (record.role !== "long" || record.uninterrupted === true) &&
     (record.plannedCadence == null || (measuredCadence(record) ?? 0) >= record.plannedCadence) &&
     (record.plannedRestSeconds == null || (Number.isInteger(record.restSeconds) && record.restSeconds <= record.plannedRestSeconds)) &&
@@ -77,15 +77,16 @@ export function prescribeTask({ exercise, variant, role, maximum, week, history 
   const baselineReps = Math.max(1, Math.floor(maximum * ratio));
   const ceiling = Math.max(1, Math.min(maximum - 1, Math.floor(maximum * settings.ceiling)));
   const comparable = relevant.filter(record => record.variant === variant && record.role === role &&
-    record.weekType === "work" && validTargets(record.setTargets)).sort((first, second) => first.week - second.week);
+    record.weekType === "work" && (validTargets(record.setTargets) || record.status === "skipped" && validTargets(record.originalSetTargets))).sort((first, second) => first.week - second.week);
   const latest = comparable.at(-1);
   const performance = measured(latest);
   let count = settings.sets;
   let total = count * baselineReps;
   let reason = "initial-calibration";
   if (latest) {
-    const previousTotal = sum(latest.setTargets);
-    count = Math.min(settings.sets, latest.setTargets.length);
+    const originalTargets = validTargets(latest.originalSetTargets) ? latest.originalSetTargets : latest.setTargets;
+    const previousTotal = sum(originalTargets);
+    count = Math.min(settings.sets, originalTargets.length);
     total = previousTotal;
     reason = "hold";
     if (latest.week < week - 4) {
@@ -95,6 +96,8 @@ export function prescribeTask({ exercise, variant, role, maximum, week, history 
       reason = "skip-no-progression";
     } else if (performance && performance.total === 0) {
       return taskResult(base, [], "no-repetitions-reassess", "calibration");
+    } else if (latest.adjusted && performance?.complete && !(latest.rpe >= 9)) {
+      reason = "hold-after-adjustment";
     } else if (performance && (!performance.complete || latest.rpe >= 9)) {
       const multiplier = latest.rpe === 10 || performance.total < previousTotal * .8 ? .8 : .9;
       total = Math.min(Math.floor(previousTotal * multiplier), performance.total);
