@@ -732,3 +732,29 @@ test("Butterfly weekly progress rejects technique substitution, unexplained WOD 
   assert.equal(volumeEstimate(fatigue).ceiling, 90);
   assert.equal(volumeEstimate(butterflyVolumeReport(), { paused: true }).ceiling, 0);
 });
+
+test("End-to-end Butterfly progression resumes after deload without changing historical records", () => {
+  let application = fixture({ bands: false, crossfitDays: [] });
+  let reference = { pulls: 30, pushes: 40, squats: 80 };
+  const volumes = [];
+  for (let index = 0; index < 10; index++) {
+    const previous = application.plans.at(-1);
+    recordWeek(application, previous, 5);
+    const input = options(application, { asOf: addDays(previous.startDate, 7), automaticVolume: true, reference });
+    const preview = previewNextAdaptiveWeek(application, input);
+    const tasks = tasksOf(preview, "pulls");
+    assert.ok(tasks.every(task => ["strict", "butterfly"].includes(task.variant)));
+    assert.ok(tasks.reduce((total, task) => total + task.target, 0) <= preview.volume.pulls.ceiling);
+    const next = applyNextAdaptiveWeek(application, preview, input.asOf);
+    assert.deepEqual(next.plans.slice(0, -1), application.plans);
+    assert.deepEqual(next.logs, application.logs);
+    volumes.push(preview.volume.pulls);
+    reference = next.plans.at(-1).adaptation.reference;
+    application = validateBackup(next);
+  }
+  assert.equal(volumes[2].reason, "deload");
+  assert.equal(volumes[2].ceiling, 18);
+  assert.equal(volumes[5].reason, "reserve-increase");
+  assert.equal(volumes[5].reference, 33);
+  assert.ok(reference.pulls > 33);
+});
