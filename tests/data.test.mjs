@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canonicalJSON, difference, exportRecords, fromRecords, threeWay, validateBackup, validateRecord } from "../src/app-data.mjs";
+import { backupForExport, canonicalJSON, difference, exportRecords, fromRecords, threeWay, validateBackup, validateRecord } from "../src/app-data.mjs";
 import { initialApplication } from "../src/initial.mjs";
 import { createTraining } from "../src/training.mjs";
 
@@ -133,4 +133,13 @@ test("Detailed feedback rejects inconsistent sums, missing marks, excess sets an
   delete application.logs[key];
   task.setTargets = [1, 2, 3];
   assert.throws(() => validateBackup(application));
+});
+
+test("Version two backups round-trip and future versions fail closed", () => {
+  const application = program();
+  const versioned = backupForExport(application);
+  assert.equal(versioned.version, 2);
+  assert.equal(application.version, 1);
+  assert.deepEqual(validateBackup(JSON.parse(JSON.stringify(versioned))), validateBackup(application));
+  assert.throws(() => validateBackup({ ...versioned, version: 3 }));
 });
