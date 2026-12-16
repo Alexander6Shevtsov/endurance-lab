@@ -2,7 +2,7 @@ import { canonicalJSON, exportRecords, validateBackup } from "./app-data.mjs";
 import { inspectTrainingHistory } from "./adaptive-history.mjs";
 import { prescribeWeek } from "./adaptive-training.mjs";
 import { assessWorkload } from "./adaptive-workload.mjs";
-import { estimateWeeklyVolume } from "./adaptive-weekly-volume.mjs";
+import { assessDeload, deloadReasonLabel, estimateWeeklyVolume } from "./adaptive-weekly-volume.mjs";
 import { createTraining } from "./training.mjs";
 import { exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
 
@@ -146,10 +146,18 @@ export function previewNextAdaptiveWeek(source, options = {}) {
       (!previous.engine || previous.deloadWeek || recent.some(row => row.engine === engine && row.status === "completed"));
   }
   const scheduledDeload = report.week % 16 === 3 || report.week % 16 === 11;
-  const deload = Boolean(deloadRequested || scheduledDeload || exerciseKeys.filter(exercise => effective[exercise] <= .75).length >= 2);
+  const weekFinished = previous.days.at(-1).date < asOf;
+  const completedWorkWeeks = weekFinished && application.plans.length >= 2 &&
+    application.plans.slice(-2).every(plan => !plan.testWeek && !plan.deloadWeek);
+  const deloadAssessment = assessDeload({ report,
+    readiness: Object.fromEntries(exerciseKeys.map(exercise => [exercise, workload.movements[exercise].readiness])),
+    requested: deloadRequested, scheduled: scheduledDeload, completedWorkWeeks });
+  const deload = automaticVolume === undefined
+    ? Boolean(deloadRequested || scheduledDeload || exerciseKeys.filter(exercise => effective[exercise] <= .75).length >= 2)
+    : deloadAssessment.deload;
   const volume = automaticVolume === undefined ? null : Object.fromEntries(exerciseKeys.map(exercise => [exercise,
     estimateWeeklyVolume({ report, exercise, baseline: reference[exercise], readiness: readiness[exercise],
-      automatic: automaticVolume, weekFinished: previous.days.at(-1).date < asOf, deload,
+      automatic: automaticVolume, weekFinished, deload,
       paused: report.painMovements.includes(exercise) && !cleared[exercise],
       returning: cleared[exercise] && !sameEvents(previous.adaptation?.painClearance?.[exercise], clearance[exercise]) })
   ]));
@@ -184,7 +192,8 @@ export function previewNextAdaptiveWeek(source, options = {}) {
     if (day.tasks.length) { day.role = role; day.kind = "training"; }
   }
   const plan = { ...calendar, engine, testWeek: false, deloadWeek: deload, crossfitFactor: 1,
-    rationale: "Индивидуальная дозировка по максимумам, результатам, восстановлению и недельному бюджету.",
+    rationale: "Индивидуальная дозировка по максимумам, результатам, восстановлению и недельному бюджету." +
+      (automaticVolume !== undefined && deload ? ` ${deloadReasonLabel(deloadAssessment.reason)}.` : ""),
     adaptation: { reference: nextReference, ...(weeklyCeiling ? { weeklyCeiling } : {}), forecast, readiness, bandReference: Object.fromEntries(bands.map(exercise => [exercise, bandReference[exercise]])),
       cadenceGoals, painClearance: clearance } };
   const candidate = structuredClone(application);
@@ -194,7 +203,8 @@ export function previewNextAdaptiveWeek(source, options = {}) {
   candidate.step = 3;
   const validated = validateBackup(candidate);
   return { status: "preview", options: structuredClone(options), signature: sourceSignature(application), asOf, report, proposal,
-    effective, allowProgress, bands, volume, candidate: validated, plan: validated.plans.at(-1) };
+    effective, allowProgress, bands, volume, deloadAssessment: automaticVolume === undefined ? null : deloadAssessment,
+    candidate: validated, plan: validated.plans.at(-1) };
 }
 
 export function applyNextAdaptiveWeek(source, preview, asOf) {
