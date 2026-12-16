@@ -130,7 +130,7 @@ export function previewRemainingWeek(source, options = {}) {
       const maximum = exercise === "pulls" && variant === "strict" && application.settings.technique !== "strict"
         ? all.strictPulls : all.maxima[exercise];
       const prescription = prescribeTask({ exercise, variant, role: day.role, maximum, week: plan.index,
-        history: previous.adaptationHistory, readiness: effectiveReadiness,
+        history: previous.adaptationHistory, readiness: effectiveReadiness, painCleared: !pain,
         allowProgress: !unknownCurrent && !currentHard && workload.movements[exercise].allowProgress,
         deload: plan.deloadWeek, cadenceGoal: day.role === "long" ? cadenceGoals[exercise] : undefined });
       // Replanning inside an already created week is deliberately reduction/hold only.
