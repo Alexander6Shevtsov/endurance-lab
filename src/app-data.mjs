@@ -141,9 +141,12 @@ function adaptiveMetadata(value) {
     if (required && exerciseKeys.some(exercise => !Object.hasOwn(source, exercise))) invalid();
     return Object.fromEntries(Object.entries(source).map(([exercise, entry]) => [exercise, normalize(entry)]));
   };
+  const reference = movementMap(value.reference, amount => integer(amount, 0, 999999));
+  const weeklyCeiling = value.weeklyCeiling === undefined ? undefined : movementMap(value.weeklyCeiling, amount => integer(amount, 0, 999999));
+  if (weeklyCeiling && exerciseKeys.some(exercise => weeklyCeiling[exercise] > reference[exercise])) invalid();
   return {
-    reference: movementMap(value.reference, amount => integer(amount, 0, 999999)),
-    ...(value.weeklyCeiling !== undefined ? { weeklyCeiling: movementMap(value.weeklyCeiling, amount => integer(amount, 0, 999999)) } : {}),
+    reference,
+    ...(weeklyCeiling !== undefined ? { weeklyCeiling } : {}),
     forecast: movementMap(value.forecast, amount => integer(amount, 0, 999999)),
     readiness: movementMap(value.readiness, amount => number(amount, .5, 1)),
     cadenceGoals: movementMap(value.cadenceGoals ?? {}, amount => integer(amount, 1, 300), false),
