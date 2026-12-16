@@ -13,16 +13,19 @@ function comparable(task) {
 
 function targetsFor(task, factor, budget) {
   const original = task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
-  const reduced = original.map(amount => Math.floor(amount * factor)).filter(Boolean);
+  const reduced = original.map(amount => Math.floor(amount * factor));
   let remaining = budget;
-  return reduced.map(amount => {
+  const targets = [];
+  for (const amount of reduced) {
     const allowed = Math.min(amount, remaining);
+    if (!allowed) break;
+    targets.push(allowed);
     remaining -= allowed;
-    return allowed;
-  }).filter(Boolean);
+  }
+  return targets;
 }
 
-export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, recorded = {} } = {}) {
+export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, recorded = {}, accepted = {} } = {}) {
   const application = validateBackup(source);
   const plan = application.plans[week];
   const selected = plan?.days.find(entry => entry.index === day);
@@ -45,7 +48,7 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
     for (const otherDay of plan.days) {
       const log = application.logs[`${week}-${otherDay.index}`];
       for (const task of otherDay.tasks.filter(entry => entry.exercise === exercise && comparable(entry))) {
-        if (otherDay.index === day && !Object.hasOwn(recorded, task.taskId) && log?.checks?.[task.taskId] !== true) continue;
+        if (otherDay.index === day && !Object.hasOwn(recorded, task.taskId) && !Object.hasOwn(accepted, task.taskId) && log?.checks?.[task.taskId] !== true) continue;
         const actual = otherDay.index === day && validReps(recorded[task.taskId]) ? recorded[task.taskId] : log?.checks?.[task.taskId] === true && validReps(log.actual?.[task.taskId]) ? log.actual[task.taskId] : task.target;
         budget = Math.max(0, budget - Math.max(actual, task.target));
       }
@@ -58,7 +61,7 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
     for (const task of tasks) {
       const original = task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
       const result = (phase, reason, setTargets = []) => ({ taskId: task.taskId, exercise, phase, reason, original, setTargets, total: sum(setTargets) });
-      if (currentLog?.checks?.[task.taskId] === true || Object.hasOwn(recorded, task.taskId)) { advice.push(result("recorded", "recorded")); continue; }
+      if (currentLog?.checks?.[task.taskId] === true || Object.hasOwn(recorded, task.taskId) || Object.hasOwn(accepted, task.taskId)) { advice.push(result("recorded", "recorded")); continue; }
       if (pain || currentPain) { advice.push(result("pause", "pain")); continue; }
       if (overlap[exercise] !== true && overlap[exercise] !== false) { advice.push(result("review", "choose-overlap")); continue; }
       const after = overlap[exercise] || currentWod?.completed === true;
