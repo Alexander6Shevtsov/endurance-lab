@@ -1,7 +1,7 @@
 import { addDays, bandOptions, clamp, dateFromISO, daysInfo, escapeHTML, exerciseInfo, exerciseKeys, formatDate, getWeekdayEntry, localISOString, makeChronologicalDays, numericValue, validISODate, weekdayIndex, weekdayName } from "./shared.mjs";
 import { createTraining } from "./training.mjs";
 import { initialApplication } from "./initial.mjs";
-import { backupLimit, validateBackup } from "./app-data.mjs";
+import { backupForExport, backupLimit, validateBackup } from "./app-data.mjs";
 import { guestBackupSource, loadGuest, saveGuest, StoreChangedError } from "./local-store.mjs";
 import { startAccountUI } from "./account-ui.mjs";
 const stepLabels = ["Рекомендации","Цель","Максимумы","Мой план"];
@@ -671,7 +671,10 @@ async function saveUpdatedMaxima(){
   showToast(`Максимумы сохранены: ${values.pulls} / ${values.pushes} / ${values.squats}. Следующая неделя учтёт изменения.`);
 }
 function downloadJSON(applicationData, label = "progress") {
-  const content = typeof applicationData === "string" ? applicationData : JSON.stringify(applicationData);
+  const content = typeof applicationData === "string" ? applicationData : JSON.stringify(
+    applicationData?.format === "endurance-cloud-archive-v1" && applicationData.backup
+      ? { ...applicationData, backup: backupForExport(applicationData.backup) }
+      : applicationData?.version === 1 || applicationData?.version === 2 ? backupForExport(applicationData) : applicationData);
   const blob = new Blob([content], {type:"application/json;charset=utf-8"});
   const objectURL = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
