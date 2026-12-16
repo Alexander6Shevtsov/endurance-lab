@@ -177,9 +177,19 @@ function plan(value) {
     };
   });
   if (days.length !== 7) invalid();
+  const adaptation = value.engine !== undefined ? adaptiveMetadata(value.adaptation) : undefined;
+  if (adaptation?.weeklyCeiling) {
+    for (const exercise of exerciseKeys) {
+      const tasks = days.flatMap(day => day.tasks).filter(item => item.exercise === exercise);
+      if (tasks.some(item => item.test || !item.setTargets || !item.variant)) invalid();
+      const scheduled = tasks.filter(item => item.variant !== "resisted" && item.variant !== "assisted")
+        .reduce((total, item) => total + item.target, 0);
+      if (scheduled > Math.max(0, adaptation.weeklyCeiling[exercise] - adaptation.forecast[exercise])) invalid();
+    }
+  }
   return {
     index, weekNumber: integer(value.weekNumber ?? index + 1, index + 1, index + 1), startDate,
-    ...(value.engine !== undefined ? { engine: choice(value.engine, ["adaptive-v2"]), adaptation: adaptiveMetadata(value.adaptation) } : {}),
+    ...(value.engine !== undefined ? { engine: choice(value.engine, ["adaptive-v2"]), adaptation } : {}),
     maxima: exerciseNumbers(value.maxima, 1),
     adjustment: number(value.adjustment, 0.1, 5),
     rationale: text(value.rationale ?? "", 2500),
