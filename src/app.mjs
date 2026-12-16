@@ -250,11 +250,14 @@ function renderTrainingSession(plan,dayInfo){
     const checked=Boolean(saved?.checks?.[task.taskId]);
     const count=saved?.actual?.[task.taskId]??"";
     const exerciseLabel=exerciseInfo[task.exercise]?.title||task.exercise;
-    const expression=task.test?"1 подход · максимум":`${task.sets} × ${task.reps}${task.tag==="EMOM"?" · EMOM":""}`;
-    const rpeSelect=task.strengthBand?`<div class="rpe-inline"><label for="effort_${task.taskId}">RPE упражнения</label><select id="effort_${task.taskId}" data-task-effort="${task.taskId}"><option value="">Как тренировка</option>${[5,6,7,8,9,10].map(value=>`<option value="${value}" ${saved?.taskExertions?.[task.taskId]===value?"selected":""}>${value}</option>`).join("")}</select></div>`:"";
-    return `<div class="task-row"><input type="checkbox" data-task-check="${task.taskId}" id="task_${task.taskId}" aria-label="Отметить: ${exerciseLabel}" ${checked?"checked":""}><div><label class="task-name" for="task_${task.taskId}">${exerciseLabel}${task.tag?` <span class="task-tag">${escapeHTML(task.tag)}</span>`:""}</label><div class="task-prescription">${expression}${task.strengthBand?" · целевой RPE 7–8":""}</div><div class="task-note">${escapeHTML(task.description)}</div>${rpeSelect}</div><div class="actual-field"><label for="actual_${task.taskId}">Факт, всего</label><input id="actual_${task.taskId}" data-task-actual="${task.taskId}" type="number" min="0" max="99999" step="1" placeholder="${task.test?"Повторы":task.target}" value="${escapeHTML(count)}"></div></div>`;
+    const targets=task.setTargets??Array.from({length:task.sets},()=>task.reps);
+    const expression=task.test?"1 подход · максимум":`${targets.every(amount=>amount===targets[0])?`${task.sets} × ${targets[0]}`:targets.join(" / ")}${task.tag==="EMOM"?" · EMOM":""}`;
+    const feedback=saved?.taskFeedback?.[task.taskId];
+    const rpeSelect=`<div class="rpe-inline"><label for="effort_${task.taskId}">RPE упражнения</label><select id="effort_${task.taskId}" data-task-effort="${task.taskId}"><option value="">Не указано</option>${[1,2,3,4,5,6,7,8,9,10].map(value=>`<option value="${value}" ${saved?.taskExertions?.[task.taskId]===value?"selected":""}>${value}</option>`).join("")}</select></div>`;
+    const detailed=`<details class="task-detail" ${feedback?"open":""}><summary>Записать подходы, время и боль</summary><p class="task-note">Заполняй все подходы (0 — не выполнен) или оставь все пустыми для записи только общего количества. Плановые числа не подставляются автоматически.</p><div class="set-feedback-grid">${targets.map((amount,position)=>`<label class="set-feedback-field">Подход ${position+1}${task.test?"":` · план ${amount}`}<input aria-label="Подход ${position+1}: ${exerciseLabel}" data-task-set="${task.taskId}" type="number" min="0" max="9999" step="1" value="${feedback?.actualSets?.[position]??""}" placeholder="Факт"></label>`).join("")}</div><div class="set-feedback-grid"><label class="set-feedback-field">Средний отдых, сек.<input data-task-rest="${task.taskId}" type="number" min="0" max="3600" step="1" value="${feedback?.restSeconds??""}" placeholder="Не указан"></label><label class="set-feedback-field">Время работы без отдыха, сек.<input data-task-time="${task.taskId}" type="number" min="1" max="86400" step="1" value="${feedback?.activeSeconds??""}" placeholder="Не указано"></label></div><label class="pain-label"><input type="checkbox" data-task-pain="${task.taskId}" ${feedback?.pain?"checked":""}> Боль при этом упражнении</label></details>`;
+    return `<div class="task-row"><input type="checkbox" data-task-check="${task.taskId}" id="task_${task.taskId}" aria-label="Отметить: ${exerciseLabel}" ${checked?"checked":""}><div><label class="task-name" for="task_${task.taskId}">${exerciseLabel}${task.tag?` <span class="task-tag">${escapeHTML(task.tag)}</span>`:""}</label><div class="task-prescription">${expression}${task.strengthBand?" · целевой RPE 7–8":""}</div><div class="task-note">${escapeHTML(task.description)}</div>${rpeSelect}${detailed}</div><div class="actual-field"><label for="actual_${task.taskId}">Факт, всего</label><input id="actual_${task.taskId}" data-task-actual="${task.taskId}" type="number" min="0" max="99999" step="1" placeholder="${task.test?"Повторы":task.target}" value="${escapeHTML(count)}"></div></div>`;
   }).join("");
-  return `${dayInfo.crossfit?`<div class="subtle-alert">В этот день CrossFit. Указанная профильная работа должна заменить аналогичный объём WOD, а не добавляться к нему.</div>`:""}<div class="task-list">${tasks}</div><div class="session-footer"><div class="session-controls"><div><label for="sessionExertion">Общий RPE тренировки</label><select id="sessionExertion"><option value="">Выбери усилие</option>${[5,6,7,8,9,10].map(value=>`<option value="${value}" ${saved?.exertion===value?"selected":""}>${value} / ${value<=6?"легко":value===7?"рабочая":value===8?"тяжело":"очень тяжело"}</option>`).join("")}</select></div><div><label for="sessionNotes">Заметки</label><textarea id="sessionNotes" maxlength="1000" placeholder="Самочувствие, техника…">${escapeHTML(saved?.notes||"")}</textarea></div></div><label class="pain-label"><input type="checkbox" id="sessionPain" ${saved?.pain?"checked":""}> Боль во время тренировки</label><div class="session-button-row"><button type="button" class="primary-button" data-action="save-session">${saved?.saved?"Обновить результат":"Сохранить тренировку"}</button><span class="saved-chip">${saved?.saved?"✓ Результат записан":"Отметь выполненные задания и RPE"}</span></div></div>`;
+  return `${dayInfo.crossfit?`<div class="subtle-alert">В этот день CrossFit. Указанная профильная работа должна заменить аналогичный объём WOD, а не добавляться к нему.</div>`:""}<div class="task-list">${tasks}</div><div class="session-footer"><div class="session-controls"><div><label for="sessionExertion">Общий RPE тренировки</label><select id="sessionExertion"><option value="">Выбери усилие</option>${[1,2,3,4,5,6,7,8,9,10].map(value=>`<option value="${value}" ${saved?.exertion===value?"selected":""}>${value} / ${value<=6?"легко":value===7?"рабочая":value===8?"тяжело":"очень тяжело"}</option>`).join("")}</select></div><div><label for="sessionNotes">Заметки</label><textarea id="sessionNotes" maxlength="1000" placeholder="Самочувствие, техника…">${escapeHTML(saved?.notes||"")}</textarea></div></div><label class="pain-label"><input type="checkbox" id="sessionPain" ${saved?.pain?"checked":""}> Боль во время тренировки</label><div class="session-button-row"><button type="button" class="primary-button" data-action="save-session">${saved?.saved?"Обновить результат":"Сохранить тренировку"}</button><span class="saved-chip">${saved?.saved?"✓ Результат записан":"Отметь выполненные задания и RPE"}</span></div></div>`;
 }
 function renderRecoverySession(plan,dayInfo){
   const saved=getWeekLog(plan.index,dayInfo.index);
@@ -459,19 +462,44 @@ async function saveTrainingSession(){
   const checks={};
   const actual={};
   const taskExertions={};
+  const taskFeedback={};
   for(const task of dayInfo.tasks){
     const checkbox=mainContent.querySelector(`[data-task-check="${task.taskId}"]`);
     const input=mainContent.querySelector(`[data-task-actual="${task.taskId}"]`);
     const marked=Boolean(checkbox?.checked);
     const observed=input?.value.trim();
+    const fields=[...mainContent.querySelectorAll(`[data-task-set="${task.taskId}"]`)];
+    const setValues=fields.map(field=>field.value.trim());
+    const restField=mainContent.querySelector(`[data-task-rest="${task.taskId}"]`);
+    const timeField=mainContent.querySelector(`[data-task-time="${task.taskId}"]`);
+    const exercisePain=Boolean(mainContent.querySelector(`[data-task-pain="${task.taskId}"]`)?.checked);
+    const feedback={};
+    if(setValues.some(value=>value!=="")){
+      if(setValues.some(value=>value===""||numericValue(value,0,9999)===null)){showToast("Заполни все подходы или оставь все пустыми.");return;}
+      feedback.actualSets=setValues.map(value=>numericValue(value,0,9999));
+    }
+    if(restField?.value!==""){
+      const seconds=numericValue(restField.value,0,3600);
+      if(seconds===null){showToast("Проверь время отдыха.");return;}
+      feedback.restSeconds=seconds;
+    }
+    if(timeField?.value!==""){
+      const seconds=numericValue(timeField.value,1,86400);
+      if(seconds===null){showToast("Проверь время выполнения.");return;}
+      feedback.activeSeconds=seconds;
+    }
+    if(exercisePain)feedback.pain=true;
+    if(!marked&&Object.keys(feedback).length){showToast("Отметь упражнение с записанными результатами или очисти подробности.");return;}
     if(marked){
-      const amount=observed===""&&!task.test?task.target:numericValue(observed,task.test?1:0,99999);
+      const amount=feedback.actualSets?feedback.actualSets.reduce((total,value)=>total+value,0):observed===""&&!task.test?task.target:numericValue(observed,task.test?1:0,99999);
+      if(feedback.actualSets&&(amount>99999||(task.test&&amount<1)||observed!==String(amount))){showToast("Общее число повторений должно совпадать с суммой подходов.");return;}
       if(amount===null){showToast(`Введи число повторений: ${exerciseInfo[task.exercise].title}`);input?.focus();return;}
       checks[task.taskId]=true;
       actual[task.taskId]=amount;
       const effortField=mainContent.querySelector(`[data-task-effort="${task.taskId}"]`);
       const effortValue=Number(effortField?.value);
-      if(effortField?.value&&effortValue>=5&&effortValue<=10)taskExertions[task.taskId]=effortValue;
+      if(effortField?.value&&Number.isInteger(effortValue)&&effortValue>=1&&effortValue<=10)taskExertions[task.taskId]=effortValue;
+      if(Object.keys(feedback).length)taskFeedback[task.taskId]=feedback;
     }else{
       checks[task.taskId]=false;
       actual[task.taskId]=observed!==""?(numericValue(observed,0,99999)??0):0;
@@ -479,11 +507,11 @@ async function saveTrainingSession(){
   }
   const noCompletedTasks=!Object.values(checks).some(Boolean);
   const exertion=Number(document.getElementById("sessionExertion")?.value);
-  if(!Number.isInteger(exertion)||exertion<5||exertion>10){showToast("Выбери оценку тяжести тренировки (RPE).");return;}
+  if(!Number.isInteger(exertion)||exertion<1||exertion>10){showToast("Выбери оценку тяжести тренировки (RPE).");return;}
   const pain=Boolean(document.getElementById("sessionPain")?.checked);
   const notes=String(document.getElementById("sessionNotes")?.value||"").slice(0,1000);
   const applySession=async()=>{
-    application.logs[`${plan.index}-${dayInfo.index}`]={saved:true,checks,actual,taskExertions,exertion,pain,notes,updatedAt:new Date().toISOString()};
+    application.logs[`${plan.index}-${dayInfo.index}`]={saved:true,checks,actual,taskExertions,...(Object.keys(taskFeedback).length?{taskFeedback}:{}),exertion,pain,notes,updatedAt:new Date().toISOString()};
     if (!await persistApplication()) return;
     renderApplication();
     showToast(pain?"Результат сохранён. Боль учтётся при снижении следующей нагрузки.":"Тренировка сохранена. Прогресс обновлён.");
@@ -763,6 +791,12 @@ document.addEventListener("keydown",event=>{
 });
 document.addEventListener("input",event=>{
   if (mainContent.contains(event.target) && event.target.matches("input, select, textarea")) draftIsDirty = true;
+  if(event.target.matches("[data-task-set]")){
+    const taskId=event.target.dataset.taskSet;
+    const fields=[...mainContent.querySelectorAll(`[data-task-set="${taskId}"]`)];
+    const totalField=mainContent.querySelector(`[data-task-actual="${taskId}"]`);
+    if(totalField&&fields.every(field=>field.value.trim()!==""&&numericValue(field.value,0,9999)!==null))totalField.value=String(fields.reduce((total,field)=>total+Number(field.value),0));
+  }
   if(event.target.id==="goalStartDate"||event.target.name==="crossfitDay")updateDatePreview();
   if(event.target.name==="bandsMode")refreshBandVisibility();
   if(event.target.id==="customExercise"){const field=document.getElementById("customOtherWrap");if(field)field.hidden=event.target.value!=="other";}
