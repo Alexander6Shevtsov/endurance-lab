@@ -1313,3 +1313,70 @@ test("CrossFit workload remains separate from profile repetitions and syncs acro
     await peer.close();
   }
 });
+
+
+test("Remaining-week preview is read only until confirmation and preserves recorded future workouts", { timeout: 75000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  try {
+    const page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "local");
+    const seeded = await page.evaluate(async () => {
+      const { initialApplication } = await import("./src/initial.mjs");
+      const { createTraining } = await import("./src/training.mjs");
+      const { addDays, localISOString } = await import("./src/shared.mjs");
+      const { backupForExport } = await import("./src/app-data.mjs");
+      const application = initialApplication();
+      application.settings = { ...application.settings, startDate: addDays(localISOString(new Date()), 1),
+        bandsEnabled: false, crossfitDays: [], technique: "strict" };
+      application.baseline = { pulls: 25, pushes: 36, squats: 80 };
+      application.strictPulls = 25;
+      application.plans = [createTraining(() => application).generateWeek(0)];
+      application.step = 3;
+      const day = application.plans[0].days.find(entry => entry.tasks.length);
+      application.selectedDay = day.index;
+      const key = `0-${day.index}`;
+      application.logs[key] = { saved: true, notes: "Protected workout", exertion: 7,
+        checks: Object.fromEntries(day.tasks.map(task => [task.taskId, true])),
+        actual: Object.fromEntries(day.tasks.map(task => [task.taskId, task.target])) };
+      const serialized = JSON.stringify(backupForExport(application));
+      localStorage.setItem("endurance_lab_personal_plan_v2", serialized);
+      return { serialized, key, dayIndex: day.index };
+    });
+    await page.reload();
+    await until(page, "#syncStatus", "local");
+    await action(page, "replan-week").waitFor();
+    await action(page, "replan-week").click();
+    for (const exercise of ["pulls", "pushes", "squats"]) {
+      await page.locator(`[data-replan-reference="${exercise}"]`).fill("100");
+      await page.locator(`[data-replan-external="${exercise}"]`).fill("0");
+      await page.locator(`[data-replan-readiness="${exercise}"]`).selectOption("0.75");
+    }
+    await page.locator("#replanAcknowledged").check();
+    await action(page, "preview-replan").click();
+    await action(page, "apply-replan").waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v2")), seeded.serialized);
+    await action(page, "apply-replan").click();
+    await page.waitForFunction(original => localStorage.getItem("endurance_lab_personal_plan_v2") !== original, seeded.serialized);
+    await page.locator("#dialogHost").locator('[role="dialog"]').waitFor({ state: "detached" });
+    const updated = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v2")));
+    const original = JSON.parse(seeded.serialized);
+    assert.deepEqual(updated.logs, original.logs);
+    assert.deepEqual(updated.plans[0].days.find(day => day.index === seeded.dayIndex),
+      original.plans[0].days.find(day => day.index === seeded.dayIndex));
+    assert.notDeepEqual(updated.plans[0], original.plans[0]);
+    for (const day of updated.plans[0].days) {
+      for (const task of day.tasks) {
+        const previous = original.plans[0].days.find(entry => entry.index === day.index).tasks.find(entry => entry.taskId === task.taskId);
+        assert.ok(task.target <= previous.target);
+      }
+    }
+    await page.reload();
+    await until(page, "#syncStatus", "local");
+    await selectDay(page, page.locator(`.day-chip[data-index="${seeded.dayIndex}"]`));
+    await until(page, "#sessionNotes", "Protected workout");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await context.close();
+  }
+});
