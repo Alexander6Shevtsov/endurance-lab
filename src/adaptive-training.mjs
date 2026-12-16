@@ -54,7 +54,7 @@ function taskResult(base, setTargets, reason, status = "planned") {
   return { ...base, status, setTargets, total: sum(setTargets), reason };
 }
 
-export function prescribeTask({ exercise, variant, role, maximum, week, history = [], readiness = 1, deload = false, painCleared = false }) {
+export function prescribeTask({ exercise, variant, role, maximum, week, history = [], readiness = 1, deload = false, painCleared = false, allowProgress = true }) {
   const settings = roleSettings[role];
   if (!exerciseNames.includes(exercise) || !matchingVariant(exercise, variant) || !settings ||
       !Number.isSafeInteger(week) || week < 0 || !Number.isSafeInteger(maximum) || maximum < 0 || maximum > 9999 ||
@@ -97,7 +97,7 @@ export function prescribeTask({ exercise, variant, role, maximum, week, history 
         if (shortest > 0) total = Math.min(total, shortest * count);
       }
       reason = "underperformance-or-high-effort";
-    } else if (!deload && readiness === 1 && comparable.length >= 2 &&
+    } else if (!deload && allowProgress && readiness === 1 && comparable.length >= 2 &&
                comparable.at(-2).week < latest.week && comparable.at(-2).week >= week - 4 && easy(latest) && easy(comparable.at(-2))) {
       const previous = comparable.at(-2);
       const detailed = performance.detailed && measured(previous).detailed;
@@ -124,13 +124,15 @@ function performanceRecordSets(record) {
   return record.actualSets.length ? record.actualSets : [0];
 }
 
-function capExerciseVolume(tasks, previousVolume) {
+function capExerciseVolume(tasks, previousVolume, reservedVolume = 0) {
   if (!Number.isSafeInteger(previousVolume) || previousVolume < 0 || previousVolume > 999999) {
     throw new RangeError("Invalid reference volume");
   }
+  if (!Number.isSafeInteger(reservedVolume) || reservedVolume < 0 || reservedVolume > 999999) throw new RangeError("Invalid reserved volume");
   const planned = tasks.filter(task => task.status === "planned");
   const requested = sum(planned.map(task => task.total));
-  const budget = previousVolume === 0 ? 0 : Math.max(previousVolume + 1, Math.floor(previousVolume * 1.10 + 1e-8));
+  const ceiling = previousVolume === 0 ? 0 : Math.max(previousVolume + 1, Math.floor(previousVolume * 1.10 + 1e-8));
+  const budget = Math.max(0, ceiling - reservedVolume);
   if (requested <= budget) return tasks;
   const allocation = planned.map((task, position) => {
     const share = task.total * budget / requested;
@@ -151,7 +153,7 @@ function capExerciseVolume(tasks, previousVolume) {
 }
 
 export function prescribeWeek({ maxima, strictPulls = 0, technique = "strict", week, history = [], crossfitSessions = 0,
-  readiness = {}, deload = false, painCleared = {}, referenceVolume = {} }) {
+  readiness = {}, deload = false, painCleared = {}, referenceVolume = {}, allowProgress = {}, reservedVolume = {} }) {
   if (!maxima || !["strict", "kipping", "butterfly"].includes(technique) ||
       !Number.isInteger(crossfitSessions) || crossfitSessions < 0 || crossfitSessions > 7) throw new RangeError("Invalid week input");
   const roles = crossfitSessions >= 4 ? ["strength", "long"] : ["strength", "density", "long"];
@@ -160,9 +162,9 @@ export function prescribeWeek({ maxima, strictPulls = 0, technique = "strict", w
       const variant = exercise === "pulls" ? (role === "strength" ? "strict" : technique) : "bodyweight";
       const maximum = exercise === "pulls" && variant === "strict" && technique !== "strict" ? strictPulls : maxima[exercise];
       return prescribeTask({ exercise, variant, role, maximum, week, history,
-        readiness: readiness[exercise] ?? 1, deload, painCleared: painCleared[exercise] === true });
+        readiness: readiness[exercise] ?? 1, deload, painCleared: painCleared[exercise] === true, allowProgress: allowProgress[exercise] !== false });
     });
-    return Object.hasOwn(referenceVolume, exercise) ? capExerciseVolume(prescribed, referenceVolume[exercise]) : prescribed;
+    return Object.hasOwn(referenceVolume, exercise) ? capExerciseVolume(prescribed, referenceVolume[exercise], reservedVolume[exercise] ?? 0) : prescribed;
   });
   return { week, deload, roles, tasks };
 }
