@@ -351,10 +351,12 @@ export async function startSync({ store, remote, notify, canPull, lockPresentati
     }
   }
 
-  async function save(application, previous, { replace = false, clear = false } = {}) {
+  async function save(application, previous, { replace = false, clear = false, requireCurrent = false } = {}) {
     const next = exportRecords(application);
-    const changes = difference(exportRecords(previous), next);
+    const previousRecords = exportRecords(previous);
+    const changes = difference(previousRecords, next);
     await update(current => {
+      if (requireCurrent && (canonicalJSON(current.working) !== canonicalJSON(previousRecords) || status().type !== "synced")) throw new CloudChangedError();
       const view = viewOf(application);
       if (replace) return { ...current, view, working: clear ? {} : next, program: crypto.randomUUID(), migration: null };
       if (!hasChanges(changes)) return canonicalJSON(view) === canonicalJSON(current.view) ? current : { ...current, view };
