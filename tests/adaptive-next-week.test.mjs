@@ -8,6 +8,7 @@ import { previewNextAdaptiveWeek, applyNextAdaptiveWeek } from "../src/adaptive-
 import { addDays } from "../src/shared.mjs";
 import { adviseCrossfitDay } from "../src/adaptive-crossfit-day.mjs";
 import { prescribeTask } from "../src/adaptive-training.mjs";
+import { estimateWeeklyVolume } from "../src/adaptive-weekly-volume.mjs";
 
 function fixture({ bands = false, weeks = 1, crossfitDays = [] } = {}) {
   const application = initialApplication();
@@ -373,4 +374,67 @@ test("Accepted recommendations remain reserved during subsequent same-day calcul
   const after = adviseCrossfitDay(application, { ...input, crossfit: wodFeedback(),
     accepted: { [pushes.taskId]: { phase: pushes.phase, reason: pushes.reason, setTargets: pushes.setTargets } } });
   assert.equal(after.find(entry => entry.taskId === pushes.taskId).reason, "recorded");
+});
+
+test("Exact weekly volume reserves forecast without a second ten-percent increase and survives records", () => {
+  const application = fixture({ crossfitDays: [1, 3, 5] });
+  const input = options(application, { automaticVolume: true, reference: { pulls: 30, pushes: 50, squats: 100 },
+    forecast: { pulls: 10, pushes: 20, squats: 70 } });
+  const preview = previewNextAdaptiveWeek(application, input);
+  assert.equal(preview.status, "preview");
+  assert.deepEqual(preview.plan.adaptation.weeklyCeiling, input.reference);
+  for (const exercise of ["pulls", "pushes", "squats"]) {
+    const total = tasksOf(preview, exercise).filter(task => task.variant !== "resisted").reduce((sum, task) => sum + task.target, 0);
+    assert.ok(total + input.forecast[exercise] <= input.reference[exercise]);
+  }
+  const next = applyNextAdaptiveWeek(application, preview, input.asOf);
+  assert.deepEqual(fromRecords(exportRecords(next), { step: next.step, viewWeek: next.viewWeek, selectedDay: next.selectedDay }), next);
+  assert.throws(() => applyNextAdaptiveWeek(next, preview, input.asOf));
+});
+
+test("Weekly recovery reduces the exact ceiling but preserves the confirmed baseline", () => {
+  const application = fixture();
+  const input = options(application, { automaticVolume: true, readiness: { pulls: .75, pushes: .9, squats: 1 } });
+  const preview = previewNextAdaptiveWeek(application, input);
+  assert.deepEqual(preview.plan.adaptation.reference, input.reference);
+  assert.deepEqual(preview.plan.adaptation.weeklyCeiling, { pulls: 80, pushes: 135, squats: 300 });
+});
+
+function volumeReport(effort = 6) {
+  return { week: 2, technique: "strict", additional: [], crossfit: [],
+    history: [0, 1].map(week => ({ week, exercise: "pulls", variant: "strict", weekType: "work",
+      status: "completed", actualTotal: 100, rpe: effort, uninterrupted: true })) };
+}
+function volumeEstimate(report, options = {}) {
+  return estimateWeeklyVolume({ report, exercise: "pulls", baseline: 100, weekFinished: true, ...options });
+}
+test("Two easy comparable weeks permit five percent and two low RPE weeks ten percent", () => {
+  assert.equal(volumeEstimate(volumeReport()).ceiling, 105);
+  assert.equal(volumeEstimate(volumeReport(5)).ceiling, 110);
+});
+test("Unknown, adjusted, mixed technique, missed, or unfinished observations never increase volume", () => {
+  for (const change of [{ status: "unknown" }, { status: "skipped" }, { adjusted: true },
+    { phase: "after" }, { variant: "butterfly" }, { rpe: undefined }]) {
+    const report = volumeReport();
+    Object.assign(report.history[1], change);
+    assert.equal(volumeEstimate(report).ceiling, 100);
+  }
+  assert.equal(volumeEstimate(volumeReport(), { weekFinished: false }).ceiling, 100);
+});
+test("Fatigue, deload and pain reduce the ceiling without losing the baseline", () => {
+  const report = volumeReport();
+  for (const [options, expected] of [[{ readiness: .9 }, 90], [{ readiness: .75 }, 80],
+    [{ deload: true }, 60], [{ paused: true }, 0], [{ returning: true }, 50]]) {
+    const result = volumeEstimate(report, options);
+    assert.equal(result.reference, 100);
+    assert.equal(result.ceiling, expected);
+  }
+});
+test("CrossFit pull-ups without technique confirmation and separate resisted work prevent increases", () => {
+  const report = volumeReport();
+  report.crossfit.push({ week: 1, completed: true, rpe: 5, movements: { pulls: { repetitions: 20, effort: 3 } } });
+  assert.equal(volumeEstimate(report).ceiling, 100);
+  report.crossfit = [];
+  report.additional.push({ week: 1, exercise: "pulls", bandCode: "red", repetitions: 20, rpe: 4 });
+  assert.equal(volumeEstimate(report).ceiling, 100);
 });

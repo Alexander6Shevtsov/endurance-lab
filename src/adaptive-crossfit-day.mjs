@@ -42,7 +42,7 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
     const currentExternal = currentWod?.completed === true && validReps(movement?.repetitions) ? movement.repetitions : 0;
     const custom = report.additional.filter(row => row.week === week && row.exercise === exercise && row.bandCode === "off");
     const reference = plan.adaptation.reference[exercise];
-    const ceiling = reference ? Math.max(reference + 1, Math.floor(reference * 1.1 + 1e-8)) : 0;
+    const ceiling = plan.adaptation.weeklyCeiling?.[exercise] ?? (reference ? Math.max(reference + 1, Math.floor(reference * 1.1 + 1e-8)) : 0);
     const externalReserve = Math.max(plan.adaptation.forecast[exercise], external + currentExternal + sum(custom.map(row => row.repetitions)));
     let budget = Math.max(0, ceiling - externalReserve);
     for (const otherDay of plan.days) {

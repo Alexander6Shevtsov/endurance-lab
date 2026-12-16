@@ -143,6 +143,7 @@ function adaptiveMetadata(value) {
   };
   return {
     reference: movementMap(value.reference, amount => integer(amount, 0, 999999)),
+    ...(value.weeklyCeiling !== undefined ? { weeklyCeiling: movementMap(value.weeklyCeiling, amount => integer(amount, 0, 999999)) } : {}),
     forecast: movementMap(value.forecast, amount => integer(amount, 0, 999999)),
     readiness: movementMap(value.readiness, amount => number(amount, .5, 1)),
     cadenceGoals: movementMap(value.cadenceGoals ?? {}, amount => integer(amount, 1, 300), false),
