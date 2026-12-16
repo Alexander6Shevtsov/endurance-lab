@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
@@ -1090,5 +1091,148 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
   } finally {
     await context.close();
     await peer.close();
+  }
+});
+
+
+const legacyCommit = "80adaa0a74a71d0be741d95388c53ac24036fa51";
+
+async function serveLegacyClient(context) {
+  const pattern = /\/endurance-lab\/(?:index\.html|src\/[a-z-]+\.mjs)?(?:\?.*)?$/;
+  const handler = async route => {
+    const address = new URL(route.request().url());
+    const filename = address.pathname.slice("/endurance-lab/".length) || "index.html";
+    if (filename === "src/firebase-config.mjs") return route.fallback();
+    const body = execFileSync("git", ["show", `${legacyCommit}:${filename}`], { cwd: root, encoding: "utf8" })
+      .replaceAll("https://www.gstatic.com/firebasejs/12.7.0/", `${address.origin}/endurance-lab/firebase-sdk/`);
+    await route.fulfill({ status: 200, contentType: filename.endsWith(".html") ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8", body });
+  };
+  await context.route(pattern, handler);
+  return () => context.unroute(pattern, handler);
+}
+
+test("Old production client cannot overwrite schema 2; its offline work is retained for conflict resolution after upgrade", { timeout: 100_000 }, async () => {
+  const legacy = await browser.newContext({ serviceWorkers: "block" });
+  const modern = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const removeLegacy = await serveLegacyClient(legacy);
+    const oldPage = await pageFor(legacy);
+    const newPage = await pageFor(modern);
+    const email = `version-guard-${crypto.randomUUID()}@example.test`;
+    const password = "SyntheticTest123";
+    await oldPage.goto(origin);
+    await verifiedAccount(oldPage, email, password);
+    await preparePlan(oldPage);
+    await trainingDay(oldPage);
+    await saveResult(oldPage, "Version one result");
+    await until(oldPage, "#syncStatus", "synced");
+    const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
+    const endpoint = `/users/${owner.localId}/profile/current`;
+    const original = await (await firestoreFetch(owner.idToken, endpoint)).json();
+    assert.equal(Number(original.fields.schema.integerValue), 1);
+
+    await legacy.setOffline(true);
+    await saveResult(oldPage, "Pending old offline edit");
+    await until(oldPage, "#syncStatus", "offline");
+
+    await newPage.goto(origin);
+    await signIn(newPage, email, password);
+    await trainingDay(newPage);
+    await until(newPage, "#sessionNotes", "Version one result");
+    const task = newPage.locator(".task-row").first();
+    await task.locator("summary").click();
+    const sets = task.locator("[data-task-set]");
+    const count = await sets.count();
+    assert.ok(count > 1);
+    for (let position = 0; position < count; position++) await sets.nth(position).fill("2");
+    await task.locator("[data-task-effort]").selectOption("3");
+    await newPage.locator("#sessionNotes").fill("Protected version two");
+    await action(newPage, "save-session").click();
+    await until(newPage, "#syncStatus", "synced");
+    const current = await (await firestoreFetch(owner.idToken, endpoint)).json();
+    assert.equal(Number(current.fields.schema.integerValue), 2);
+
+    await legacy.setOffline(false);
+    await until(oldPage, "#syncStatus", "error");
+    await until(oldPage, "#sessionNotes", "Pending old offline edit");
+    const unchanged = await (await firestoreFetch(owner.idToken, endpoint)).json();
+    assert.deepEqual(unchanged.fields, current.fields);
+    const resultPath = `/users/${owner.localId}/programs/${current.fields.program.stringValue}/results`;
+    const cloud = await (await firestoreFetch(owner.idToken, resultPath)).json();
+    const saved = JSON.parse(cloud.documents[0].fields.payload.stringValue);
+    assert.equal(saved.notes, "Protected version two");
+    assert.deepEqual(Object.values(saved.taskFeedback)[0].actualSets, Array(count).fill(2));
+
+    await removeLegacy();
+    await oldPage.reload();
+    await until(oldPage, "#syncStatus", "conflict");
+    await trainingDay(oldPage);
+    await until(oldPage, "#sessionNotes", "Pending old offline edit");
+  } finally {
+    await legacy.close();
+    await modern.close();
+  }
+});
+
+test("Local upgrade preserves the account queue and isolates new guest backups from legacy writes", async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "local");
+    const outcome = await page.evaluate(async () => {
+      const storage = await import("./src/local-store.mjs");
+      const { initialApplication } = await import("./src/initial.mjs");
+      const legacyKey = "endurance_lab_personal_plan_v1";
+      const protectedKey = "endurance_lab_personal_plan_v2";
+      const legacy = initialApplication();
+      legacy.baseline.pulls = 25;
+      localStorage.setItem(legacyKey, JSON.stringify(legacy));
+      const expected = storage.guestBackupSource();
+      const migrated = storage.loadGuest(expected);
+      migrated.baseline.pulls = 30;
+      const serialized = await storage.saveGuest(migrated, expected, () => true);
+      legacy.baseline.pulls = 5;
+      localStorage.setItem(legacyKey, JSON.stringify(legacy));
+      const guestPreserved = storage.loadGuest().baseline.pulls === 30 &&
+        JSON.parse(serialized).version === 2 && localStorage.getItem(protectedKey) === serialized;
+
+      const openLegacy = () => new Promise((resolve, reject) => {
+        const request = indexedDB.open("endurance-lab-sync-v1", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("accounts");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const oldDatabase = await openLegacy();
+      await new Promise((resolve, reject) => {
+        const transaction = oldDatabase.transaction("accounts", "readwrite");
+        transaction.objectStore("accounts").put({ serial: 7, working: { marker: "pending" } }, "upgrade-test");
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error);
+      });
+      let blocked = false;
+      try {
+        await storage.openAccountStore("upgrade-test");
+      } catch (failure) {
+        blocked = failure instanceof storage.StorageUpgradeBlockedError;
+      } finally {
+        oldDatabase.close();
+      }
+      const store = await storage.openAccountStore("upgrade-test");
+      const preserved = await store.load();
+      store.close();
+      let oldVersionRejected = false;
+      try {
+        const reopened = await openLegacy();
+        reopened.close();
+      } catch (failure) {
+        oldVersionRejected = failure.name === "VersionError";
+      }
+      return { guestPreserved, blocked, preserved, oldVersionRejected };
+    });
+    assert.deepEqual(outcome, { guestPreserved: true, blocked: true,
+      preserved: { serial: 7, working: { marker: "pending" } }, oldVersionRejected: true });
+  } finally {
+    await context.close();
   }
 });
