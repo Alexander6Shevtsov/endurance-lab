@@ -43,6 +43,14 @@ Reference candidates are recent reported unresisted work-week totals with comple
 
 Eight history adapter tests exercise the real legacy generator, manual maxima, missing and contradictory logs, pain, extra work, read-only JSON and Firestore record round trips, and duplicate-feedback protection. No production schema or UI changes yet.
 
+## Detailed result format and UI (experimental)
+
+The optional task fields `setTargets`, `variant` and `restSeconds` support unequal sets and explicit technique. `reps` remains the first set's prescribed repetitions for legacy display compatibility, while `target` equals the sum of all prescribed sets. Existing equal-set tasks remain unchanged.
+
+Results may include `taskFeedback` keyed by task identifier: optional actualSets (all planned positions, zero for an unperformed set), restSeconds (average rest), activeSeconds (total active exercise time excluding rest), and pain. Detailed values are validated against the existing recorded total and task identity. Exercise and session RPE accept 1–10; no low scores are inferred from older records. Old records remain readable without inventing set-level data. The optional expandable editor retains the fast aggregate entry and requires explicit set input; totals are updated from complete sets. The history adapter consumes detailed records and distinguishes exercise-specific pain from the old session-wide pain flag. Timing is recorded but not yet used to prescribe cadence or rest.
+
+**Release blocker:** older cached clients silently discard unrecognized fields and reject RPE below 5. This is backward-readable by the new client, not safe bidirectional compatibility with old clients. Do not publish until a versioned write/migration guard prevents old sessions from overwriting the new format, including offline clients and account/guest backup restore. The current branch is an unpublished experiment. The legacy generator is still active; the new prescription engine remains preview-only. A real iPhone and Mac test is required after integration.
+
 ## Before integration
 
 1. Inspect and normalize actual legacy training history; do not infer missing set splits or exercise RPE from session RPE. Keep existing plans and data unchanged. Confirm reference volume, handling of unverified maxima, and transition calibration.
