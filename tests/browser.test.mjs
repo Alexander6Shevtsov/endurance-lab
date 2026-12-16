@@ -30,6 +30,7 @@ let server;
 let origin;
 const errors = [];
 const legacyCommit = "80adaa0a74a71d0be741d95388c53ac24036fa51";
+const versionTwoCommit = "d25dcee";
 const legacyCookie = "endurance-test-client";
 
 before(async () => {
@@ -46,9 +47,10 @@ before(async () => {
         body = configSource;
       } else if (/^firebase-sdk\/firebase-(app|auth|firestore)\.js$/.test(filename)) {
         body = await readFile(join(sdkDirectory, filename.split("/").at(-1)), "utf8");
-      } else if (request.headers.cookie?.split(";").some(entry => entry.trim() === `${legacyCookie}=v1`) &&
+      } else if (request.headers.cookie?.split(";").some(entry => [`${legacyCookie}=v1`, `${legacyCookie}=v2`].includes(entry.trim())) &&
           /^(?:index\.html|src\/[a-z-]+\.mjs)$/.test(filename)) {
-        body = execFileSync("git", ["show", `${legacyCommit}:${filename}`], { cwd: root, encoding: "utf8" });
+        const source = request.headers.cookie.split(";").some(entry => entry.trim() === `${legacyCookie}=v2`) ? versionTwoCommit : legacyCommit;
+        body = execFileSync("git", ["show", `${source}:${filename}`], { cwd: root, encoding: "utf8" });
       } else {
         const path = resolve(root, filename);
         if (relative(root, path).startsWith("..")) throw new Error("Forbidden path");
@@ -1106,16 +1108,16 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
 });
 
 
-async function serveLegacyClient(context) {
-  await context.addCookies([{ name: legacyCookie, value: "v1", url: origin }]);
+async function serveLegacyClient(context, version = 1) {
+  await context.addCookies([{ name: legacyCookie, value: `v${version}`, url: origin }]);
   return () => context.clearCookies({ name: legacyCookie });
 }
 
-test("Old production client cannot overwrite schema 3; its offline work is retained for conflict resolution after upgrade", { timeout: 100_000 }, async () => {
+for (const version of [1, 2]) test(`Schema ${version} client cannot overwrite schema 3; offline work remains available after upgrade`, { timeout: 100_000 }, async () => {
   const legacy = await browser.newContext({ serviceWorkers: "block" });
   const modern = await browser.newContext({ serviceWorkers: "block" });
   try {
-    const removeLegacy = await serveLegacyClient(legacy);
+    const removeLegacy = await serveLegacyClient(legacy, version);
     const oldPage = await pageFor(legacy);
     const newPage = await pageFor(modern);
     const email = `version-guard-${crypto.randomUUID()}@example.test`;
@@ -1133,7 +1135,7 @@ test("Old production client cannot overwrite schema 3; its offline work is retai
     const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
     const endpoint = `/users/${owner.localId}/profile/current`;
     const original = await (await firestoreFetch(owner.idToken, endpoint)).json();
-    assert.equal(Number(original.fields.schema.integerValue), 1);
+    assert.equal(Number(original.fields.schema.integerValue), version);
 
     await legacy.setOffline(true);
     await saveResult(oldPage, "Pending old offline edit");
@@ -1523,7 +1525,10 @@ test("CrossFit day recommendations keep the original plan and separate WOD from 
     await page.locator('[data-wod-overlap="squats"]').selectOption("after");
     await action(page, "advise-crossfit-day").click();
     await page.locator("#crossfitDayAdvice").getByText("После CrossFit заполни фактические данные WOD", { exact: true }).first().waitFor();
-    await page.locator(`#crossfitDayAdvice [data-action="confirm-day-prescription"][data-task-id="${seeded.taskId}"]`).click();
+    const acceptBefore = page.locator(`#crossfitDayAdvice [data-action="confirm-day-prescription"][data-task-id="${seeded.taskId}"]`);
+    await acceptBefore.click();
+    await page.locator(`[data-action="cancel-day-prescription"][data-task-id="${seeded.taskId}"]`).click();
+    await acceptBefore.click();
     await page.locator(`[data-task-check="${seeded.taskId}"]`).check();
     await page.locator(`[data-task-actual="${seeded.taskId}"]`).fill("15");
     await page.locator("details").filter({ has: page.getByText("Фактическая нагрузка CrossFit", { exact: true }) }).locator("summary").click();
