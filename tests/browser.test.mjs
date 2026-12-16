@@ -282,7 +282,7 @@ test("Локальная программа, тренировки, JSON, моб�
 test("Auth и Firestore на двух устройствах, миграция, конфликты, офлайн и правила", { timeout: 160_000 }, async () => {
   const firstDevice = await browser.newContext();
   const secondDevice = await browser.newContext({ serviceWorkers: "block", viewport: { width: 390, height: 840 } });
-  const first = await pageFor(firstDevice);
+  let first = await pageFor(firstDevice);
   const second = await pageFor(secondDevice);
   const suffix = Date.now();
   const email = `athlete-${suffix}@example.test`;
@@ -320,7 +320,9 @@ test("Auth и Firestore на двух устройствах, миграция, 
   await until(first, "#syncStatus", "offline");
   await trainingDay(first);
   await saveResult(first, "Офлайн версия", "22");
-  await first.reload();
+  await first.close();
+  first = await pageFor(firstDevice);
+  await first.goto(origin);
   await until(first, "#syncStatus", "offline");
   await trainingDay(first);
   await until(first, "#sessionNotes", "Офлайн версия");
@@ -389,6 +391,7 @@ test("Auth и Firestore на двух устройствах, миграция, 
   const migrationPage = await pageFor(migrationDevice);
   const guestBackup = { ...cloudBackup, logs: { "0-6": { saved: true } } };
   await migrationPage.goto(origin);
+  await until(migrationPage, "#syncStatus", "local");
   await migrationPage.locator("#backupFile").setInputFiles({
     name: "compatible.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(guestBackup))
   });
@@ -579,6 +582,44 @@ test("Холодный запуск при отказе Firebase CDN сохра�
   await page.getByText(/Сервис входа недоступен/).waitFor();
   assert.ok(await accountAction(page, "import").isEnabled());
   await context.close();
+});
+
+test("Отказ Firebase SDK после входа не открывает гостевую программу", { timeout: 45_000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    let page = await pageFor(context);
+    const email = `restore-${Date.now()}@example.test`;
+    const password = "SyntheticPass123";
+    await page.goto(origin);
+    await preparePlan(page);
+    await signUp(page, email, password);
+    await postAuth("accounts:update", { oobCode: await oobCode(email, "VERIFY_EMAIL") });
+    await accountAction(page, "verify").click();
+    await until(page, "#syncStatus", "synced");
+    await closeAccount(page);
+    await page.close();
+
+    await context.route("**/firebase-sdk/**", route => route.abort());
+    page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "restoring");
+    await accountMenu(page);
+    await page.getByText(/Сессия аккаунта не восстановлена/).waitFor();
+    assert.equal(await page.locator('[data-action="navigate"]').count(), 0);
+    assert.equal(await accountAction(page, "import").count(), 0);
+
+    await context.unroute("**/firebase-sdk/**");
+    await page.reload();
+    await until(page, "#syncStatus", "synced");
+    await accountMenu(page);
+    await page.getByText(email, { exact: true }).waitFor();
+    await accountAction(page, "sign-out").click();
+    await until(page, "#syncStatus", "local");
+    await closeAccount(page);
+    await action(page, "edit-maxima").waitFor();
+  } finally {
+    await context.close();
+  }
 });
 
 test("Две вкладки локального режима не перезаписывают сохранение друг друга", { timeout: 40_000 }, async () => {

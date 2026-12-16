@@ -282,9 +282,13 @@ export function initializeFirebase() {
   const { firebaseConfig, firebaseEmulators } = configuration;
   const frontend = initializeApp(firebaseConfig);
   const auth = initializeAuth(frontend, {
-    persistence: [indexedDBLocalPersistence, browserLocalPersistence],
-    popupRedirectResolver: browserPopupRedirectResolver
+    persistence: [indexedDBLocalPersistence, browserLocalPersistence]
   });
+  auth.languageCode = "ru";
+  const emailActionSettings = {
+    url: "https://alexander6shevtsov.github.io/endurance-lab/",
+    handleCodeInApp: false
+  };
   const database = getFirestore(frontend);
   if (firebaseEmulators) {
     const isLocal = ["localhost", "127.0.0.1"].includes(location.hostname);
@@ -297,15 +301,15 @@ export function initializeFirebase() {
     watchUser: (next, error) => onAuthStateChanged(auth, next, error),
     emailSignIn: (email, password) => signInWithEmailAndPassword(auth, email, password),
     register: (email, password) => createUserWithEmailAndPassword(auth, email, password),
-    googleSignIn: () => signInWithPopup(auth, new GoogleAuthProvider()),
-    sendVerification: user => sendEmailVerification(user),
+    googleSignIn: () => signInWithPopup(auth, new GoogleAuthProvider(), browserPopupRedirectResolver),
+    sendVerification: user => sendEmailVerification(user, emailActionSettings),
     async linkGoogle(user) {
       if (auth.currentUser?.uid !== user.uid || !user.emailVerified) throw new CloudChangedError();
-      return linkWithPopup(user, new GoogleAuthProvider());
+      return linkWithPopup(user, new GoogleAuthProvider(), browserPopupRedirectResolver);
     },
     async resetPassword(email) {
       try {
-        await sendPasswordResetEmail(auth, email);
+        await sendPasswordResetEmail(auth, email, emailActionSettings);
       } catch (failure) {
         if (failure?.code !== "auth/user-not-found") throw failure;
       }
