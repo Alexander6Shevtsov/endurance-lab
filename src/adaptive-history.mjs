@@ -20,7 +20,7 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
   const skipped = log?.saved === true && log.checks?.[task.taskId] === false && observed === 0;
   const feedback = known ? log.taskFeedback?.[task.taskId] : undefined;
   const actualSets = feedback?.actualSets;
-  const attained = actualSets && !task.test ? setTargets.every((amount, position) => actualSets[position] >= amount) : observed >= target;
+  const attained = feedback?.uninterrupted !== false && (actualSets && !task.test ? setTargets.every((amount, position) => actualSets[position] >= amount) : observed >= target);
   const status = known ? attained ? "completed" : "partial" : skipped ? "skipped" : "unknown";
   const rpe = log?.saved && known ? log.taskExertions?.[task.taskId] : undefined;
   return {
@@ -32,6 +32,9 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
     ...(actualSets ? { actualSets } : {}),
     ...(feedback?.restSeconds !== undefined ? { restSeconds: feedback.restSeconds } : {}),
     ...(feedback?.activeSeconds !== undefined ? { activeSeconds: feedback.activeSeconds } : {}),
+    ...(feedback?.uninterrupted !== undefined ? { uninterrupted: feedback.uninterrupted } : {}),
+    ...(task.restSeconds !== undefined ? { plannedRestSeconds: task.restSeconds } : {}),
+    ...(task.targetCadence !== undefined ? { plannedCadence: task.targetCadence } : {}),
     ...(Number.isInteger(rpe) ? { rpe } : {}),
     pain: log?.saved === true && (log.pain === true || feedback?.pain === true),
     sessionRPE: log?.saved ? log.exertion ?? null : null
@@ -124,7 +127,7 @@ export function inspectTrainingHistory(source, { week, legacyTechnique } = {}) {
 }
 
 export function previewAdaptiveWeek(source, { confirmedReferenceVolume = {}, readiness = {},
-  painCleared = {}, legacyTechnique, deload = false, forecastVolume = {} } = {}) {
+  painCleared = {}, legacyTechnique, deload = false, forecastVolume = {}, cadenceGoals = {} } = {}) {
   const report = inspectTrainingHistory(source, { legacyTechnique });
   const missingReferences = exercises.filter(exercise => !Object.hasOwn(confirmedReferenceVolume, exercise));
   if (missingReferences.length) return { status: "needs-calibration", missingReferences, report, proposal: null };
@@ -141,7 +144,7 @@ export function previewAdaptiveWeek(source, { confirmedReferenceVolume = {}, rea
     maxima: report.maxima, strictPulls: report.strictPulls, technique: report.technique,
     week: report.week, history: report.adaptationHistory, crossfitSessions: report.crossfitSessions,
     readiness: calculatedReadiness, allowProgress, deload, painCleared,
-    referenceVolume: confirmedReferenceVolume, reservedVolume: forecastVolume
+    referenceVolume: confirmedReferenceVolume, reservedVolume: forecastVolume, cadenceGoals
   });
   return { status: "preview-only", missingReferences, report, proposal, workload, forecastUnknown, suggestedForecast };
 }
