@@ -1147,7 +1147,14 @@ test("Old production client cannot overwrite schema 2; its offline work is retai
     for (let position = 0; position < count; position++) await sets.nth(position).fill("2");
     await task.locator("[data-task-effort]").selectOption("3");
     await newPage.locator("#sessionNotes").fill("Protected version two");
-    await action(newPage, "save-session").click();
+    const draft = await newPage.locator("#sessionNotes").elementHandle();
+    try {
+      await action(newPage, "save-session").click();
+      await newPage.waitForFunction(previous => document.getElementById("sessionNotes") !== previous &&
+        document.getElementById("sessionNotes")?.value === "Protected version two", draft);
+    } finally {
+      await draft.dispose();
+    }
     await until(newPage, "#syncStatus", "synced");
     const current = await (await firestoreFetch(owner.idToken, endpoint)).json();
     assert.equal(Number(current.fields.schema.integerValue), 2);
@@ -1162,6 +1169,18 @@ test("Old production client cannot overwrite schema 2; its offline work is retai
     const saved = JSON.parse(cloud.documents[0].fields.payload.stringValue);
     assert.equal(saved.notes, "Protected version two");
     assert.deepEqual(Object.values(saved.taskFeedback)[0].actualSets, Array(count).fill(2));
+
+    const rejectsNewBackup = await oldPage.evaluate(async () => {
+      const { validateBackup } = await import("./src/app-data.mjs");
+      const { initialApplication } = await import("./src/initial.mjs");
+      try {
+        validateBackup({ ...initialApplication(), version: 2 });
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    assert.equal(rejectsNewBackup, true);
 
     await removeLegacy();
     await oldPage.reload();
