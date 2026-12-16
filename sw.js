@@ -1,6 +1,6 @@
 const cachePrefix = `endurance-lab-${self.registration.scope}-`;
 // Bump with each deployment that changes the local shell.
-const cacheName = `${cachePrefix}19`;
+const cacheName = `${cachePrefix}20`;
 const localAssets = [
   "./index.html", "./src/app.mjs", "./src/account-ui.mjs", "./src/app-data.mjs", "./src/cloud-cleanup.mjs",
   "./src/firebase-client.mjs", "./src/firebase-config.mjs", "./src/initial.mjs",
@@ -10,7 +10,8 @@ const localAssets = [
 const firebaseAssets = ["app", "auth", "firestore"].map(name => `https://www.gstatic.com/firebasejs/12.7.0/firebase-${name}.js`);
 
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(localAssets)));
+  const requests = localAssets.map(asset => new Request(asset, { cache: "reload" }));
+  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(requests)));
 });
 
 self.addEventListener("activate", event => {
