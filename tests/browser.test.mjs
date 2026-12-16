@@ -452,7 +452,10 @@ test("Эмуляция Google-пользователя и отказ при не
   const page = await pageFor(context);
   await page.goto(origin);
   await accountMenu(page);
-  await page.waitForFunction(() => !document.querySelector('[data-account="google"]').disabled);
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-account="google"]');
+    return Boolean(button && !button.disabled);
+  });
   const claims = { sub: `test-google-${Date.now()}`, email: `google-${Date.now()}@example.test`, email_verified: true };
   const credentials = await page.evaluate(async claims => {
     const { getAuth, GoogleAuthProvider, signInWithCredential } = await import("./firebase-sdk/firebase-auth.js");
