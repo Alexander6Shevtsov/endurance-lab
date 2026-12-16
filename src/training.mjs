@@ -33,7 +33,7 @@ export function createTraining(getApplication) {
         const logEntry=getApplication().logs[`${weekIndex}-${dayInfo.index}`];
         if(!logEntry||!logEntry.saved)continue;
         for(const task of dayInfo.tasks){
-          if(!task.test||!logEntry.checks?.[task.taskId])continue;
+          if(!task.test||!logEntry.checks?.[task.taskId]||logEntry.taskFeedback?.[task.taskId]?.uninterrupted===false||logEntry.taskFeedback?.[task.taskId]?.pain===true)continue;
           const observed=numericValue(logEntry.actual?.[task.taskId]);
           if(observed)maximumEvents.push({week:weekIndex,key:task.exercise,amount:observed,priority:2});
         }
@@ -59,7 +59,7 @@ export function createTraining(getApplication) {
           const logEntry=getApplication().logs[`${weekIndex}-${dayInfo.index}`];
           if(!logEntry||!logEntry.saved)continue;
           for(const task of dayInfo.tasks){
-            if(task.test&&logEntry.checks?.[task.taskId]){
+            if(task.test&&logEntry.checks?.[task.taskId]&&logEntry.taskFeedback?.[task.taskId]?.uninterrupted!==false&&logEntry.taskFeedback?.[task.taskId]?.pain!==true){
               const actualCount=numericValue(logEntry.actual?.[task.taskId]);
               if(actualCount){latest[task.exercise]=actualCount;changed=true;}
             }
@@ -233,7 +233,7 @@ export function createTraining(getApplication) {
     const savedSessions=trainingDays.map(entry=>getWeekLog(weekIndex,entry.index));
     const finished=savedSessions.filter(entry=>entry?.saved&&Object.values(entry.checks||{}).some(Boolean)).length;
     const allSessions=plan.days.map(entry=>getWeekLog(weekIndex,entry.index));
-    const sessionsWithPain=allSessions.filter(entry=>entry?.pain).length;
+    const sessionsWithPain=allSessions.filter(entry=>entry?.pain||entry?.crossfit?.pain||Object.values(entry?.taskFeedback??{}).some(feedback=>feedback.pain)||Object.values(entry?.crossfit?.movements??{}).some(movement=>movement.pain)).length;
     const expectedTotal=trainingDays.flatMap(entry=>entry.tasks).filter(task=>!task.test).reduce((total,task)=>total+task.target,0);
     let observedTotal=0,checkedCount=0,taskCount=0;
     for(const entry of trainingDays){
