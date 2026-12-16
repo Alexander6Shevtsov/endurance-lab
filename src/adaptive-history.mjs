@@ -47,7 +47,7 @@ function exposureFor(rows, additional, crossfit, exercise, week) {
   const extras = additional.filter(row => row.exercise === exercise && row.week === week);
   if (!planned.length || planned.some(row => row.weekType !== "work")) return null;
   const unknown = planned.filter(row => row.status === "unknown").length;
-  const resisted = planned.some(row => row.variant === "resisted") ||
+  const resisted = planned.some(row => row.variant === "resisted" || row.variant === "assisted") ||
     extras.some(row => row.bandCode !== "off");
   const extraReps = extras.reduce((total, row) => total + row.repetitions, 0);
   const repetitions = planned.reduce((total, row) => total + (row.actualTotal ?? 0), 0);
