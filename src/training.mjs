@@ -231,18 +231,22 @@ export function createTraining(getApplication) {
     const plan=getApplication().plans[weekIndex];
     const trainingDays=plan.days.filter(entry=>Array.isArray(entry.tasks)&&entry.tasks.length>0);
     const savedSessions=trainingDays.map(entry=>getWeekLog(weekIndex,entry.index));
-    const finished=savedSessions.filter(entry=>entry?.saved&&Object.values(entry.checks||{}).some(Boolean)).length;
+    const finished=savedSessions.filter(entry=>entry?.saved&&Object.entries(entry.checks||{}).some(([taskId,checked])=>checked&&entry.taskFeedback?.[taskId]?.dayPrescription?.phase!=="pause")).length;
     const allSessions=plan.days.map(entry=>getWeekLog(weekIndex,entry.index));
     const sessionsWithPain=allSessions.filter(entry=>entry?.pain||entry?.crossfit?.pain||Object.values(entry?.taskFeedback??{}).some(feedback=>feedback.pain)||Object.values(entry?.crossfit?.movements??{}).some(movement=>movement.pain)).length;
-    const expectedTotal=trainingDays.flatMap(entry=>entry.tasks).filter(task=>!task.test).reduce((total,task)=>total+task.target,0);
-    let observedTotal=0,checkedCount=0,taskCount=0;
+    let expectedTotal=0,observedTotal=0,checkedCount=0,taskCount=0,adjustedCount=0,pausedCount=0;
     for(const entry of trainingDays){
       const session=getWeekLog(weekIndex,entry.index);
       for(const task of entry.tasks){
         if(task.test)continue;
         taskCount++;
+        const prescription=session?.saved&&session.checks?.[task.taskId]?session.taskFeedback?.[task.taskId]?.dayPrescription:undefined;
+        const target=prescription?prescription.setTargets.reduce((total,amount)=>total+amount,0):task.target;
+        expectedTotal+=target;
+        if(prescription?.phase==="pause"){pausedCount++;continue;}
+        if(prescription?.reason==="reduced")adjustedCount++;
         if(session?.saved&&session.checks?.[task.taskId]){
-          observedTotal+=Math.min(task.target*1.5,Number(session.actual?.[task.taskId])||0);
+          observedTotal+=Math.min(target*1.5,Number(session.actual?.[task.taskId])||0);
           checkedCount++;
         }
       }
@@ -256,7 +260,7 @@ export function createTraining(getApplication) {
     const extraReps=extras.reduce((total,entry)=>total+entry.sets*entry.reps,0);
     const extraVolumeRatio=expectedTotal?extraReps/expectedTotal:extraReps?1:0;
     const extraPain=extras.filter(entry=>entry.pain).length;
-    return {finished,highCrossfitDays,extraVolumeRatio,required:trainingDays.length,completion:trainingDays.length?finished/trainingDays.length:0,sessionsWithPain:sessionsWithPain+extraPain,taskCount,checkedCount,volumeRatio:expectedTotal?observedTotal/expectedTotal:1,averageExertion,extraCount:extras.length,demandingExtras,severeExtras};
+    return {finished,highCrossfitDays,extraVolumeRatio,required:trainingDays.length,completion:trainingDays.length?finished/trainingDays.length:0,sessionsWithPain:sessionsWithPain+extraPain,taskCount,checkedCount,...(plan.engine?{adjustedCount,pausedCount}:{}),volumeRatio:expectedTotal?observedTotal/expectedTotal:1,averageExertion,extraCount:extras.length,demandingExtras,severeExtras};
   }
   function estimateNextAdjustment(lastPlan,lastSummary){
     const previousFactor=Number(lastPlan.adjustment)||1;

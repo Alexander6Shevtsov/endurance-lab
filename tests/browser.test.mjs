@@ -30,6 +30,7 @@ let server;
 let origin;
 const errors = [];
 const legacyCommit = "80adaa0a74a71d0be741d95388c53ac24036fa51";
+const versionTwoCommit = "d25dcee";
 const legacyCookie = "endurance-test-client";
 
 before(async () => {
@@ -46,9 +47,10 @@ before(async () => {
         body = configSource;
       } else if (/^firebase-sdk\/firebase-(app|auth|firestore)\.js$/.test(filename)) {
         body = await readFile(join(sdkDirectory, filename.split("/").at(-1)), "utf8");
-      } else if (request.headers.cookie?.split(";").some(entry => entry.trim() === `${legacyCookie}=v1`) &&
+      } else if (request.headers.cookie?.split(";").some(entry => [`${legacyCookie}=v1`, `${legacyCookie}=v2`].includes(entry.trim())) &&
           /^(?:index\.html|src\/[a-z-]+\.mjs)$/.test(filename)) {
-        body = execFileSync("git", ["show", `${legacyCommit}:${filename}`], { cwd: root, encoding: "utf8" });
+        const source = request.headers.cookie.split(";").some(entry => entry.trim() === `${legacyCookie}=v2`) ? versionTwoCommit : legacyCommit;
+        body = execFileSync("git", ["show", `${source}:${filename}`], { cwd: root, encoding: "utf8" });
       } else {
         const path = resolve(root, filename);
         if (relative(root, path).startsWith("..")) throw new Error("Forbidden path");
@@ -212,7 +214,7 @@ test("Локальная программа, тренировки, JSON, моб�
   await action(page, "edit-maxima").click();
   await page.locator("#max_pulls").fill("21");
   await action(page, "save-maxima").click();
-  await page.getByText("21 / 106").waitFor();
+  await page.locator(".metric-value").filter({ hasText: /^21\s*\/\s*106$/ }).waitFor();
 
   for (const chip of await page.locator(".day-chip").all()) {
     await selectDay(page, chip);
@@ -508,7 +510,7 @@ test("Эмуляция Google-пользователя и отказ при не
   const publish = await fetch(`${documentEndpoint}/profile/current`, { method: "PATCH", headers, body: JSON.stringify({ fields: manifest }) });
   assert.equal(publish.status, 200);
   await until(page, "#syncStatus", "error");
-  await page.getByText(/18 \/ 130/).waitFor();
+  await page.locator(".metric-value").filter({ hasText: /^18\s*\/\s*130$/ }).waitFor();
   await context.close();
 });
 
@@ -915,7 +917,7 @@ test("Очистка с двух устройств защищает истор�
   await accountAction(page, "cleanup-backup").click();
   const backup = JSON.parse(await readFile(await (await downloadEvent).path(), "utf8"));
   assert.equal(backup.program, archive);
-  assert.equal(backup.backup.version, 2);
+  assert.equal(backup.backup.version, 3);
   assert.ok(backup.records["profile/goals"]);
 
   await peer.goto(origin);
@@ -1106,16 +1108,16 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
 });
 
 
-async function serveLegacyClient(context) {
-  await context.addCookies([{ name: legacyCookie, value: "v1", url: origin }]);
+async function serveLegacyClient(context, version = 1) {
+  await context.addCookies([{ name: legacyCookie, value: `v${version}`, url: origin }]);
   return () => context.clearCookies({ name: legacyCookie });
 }
 
-test("Old production client cannot overwrite schema 2; its offline work is retained for conflict resolution after upgrade", { timeout: 100_000 }, async () => {
+for (const version of [1, 2]) test(`Schema ${version} client cannot overwrite schema 3; offline work remains available after upgrade`, { timeout: 100_000 }, async () => {
   const legacy = await browser.newContext({ serviceWorkers: "block" });
   const modern = await browser.newContext({ serviceWorkers: "block" });
   try {
-    const removeLegacy = await serveLegacyClient(legacy);
+    const removeLegacy = await serveLegacyClient(legacy, version);
     const oldPage = await pageFor(legacy);
     const newPage = await pageFor(modern);
     const email = `version-guard-${crypto.randomUUID()}@example.test`;
@@ -1133,7 +1135,7 @@ test("Old production client cannot overwrite schema 2; its offline work is retai
     const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
     const endpoint = `/users/${owner.localId}/profile/current`;
     const original = await (await firestoreFetch(owner.idToken, endpoint)).json();
-    assert.equal(Number(original.fields.schema.integerValue), 1);
+    assert.equal(Number(original.fields.schema.integerValue), version);
 
     await legacy.setOffline(true);
     await saveResult(oldPage, "Pending old offline edit");
@@ -1150,18 +1152,18 @@ test("Old production client cannot overwrite schema 2; its offline work is retai
     assert.ok(count > 1);
     for (let position = 0; position < count; position++) await sets.nth(position).fill("2");
     await task.locator("[data-task-effort]").selectOption("3");
-    await newPage.locator("#sessionNotes").fill("Protected version two");
+    await newPage.locator("#sessionNotes").fill("Protected version three");
     const draft = await newPage.locator("#sessionNotes").elementHandle();
     try {
       await action(newPage, "save-session").click();
       await newPage.waitForFunction(previous => document.getElementById("sessionNotes") !== previous &&
-        document.getElementById("sessionNotes")?.value === "Protected version two", draft);
+        document.getElementById("sessionNotes")?.value === "Protected version three", draft);
     } finally {
       await draft.dispose();
     }
     await until(newPage, "#syncStatus", "synced");
     const current = await (await firestoreFetch(owner.idToken, endpoint)).json();
-    assert.equal(Number(current.fields.schema.integerValue), 2);
+    assert.equal(Number(current.fields.schema.integerValue), 3);
 
     await legacy.setOffline(false);
     await until(oldPage, "#syncStatus", "error");
@@ -1171,14 +1173,14 @@ test("Old production client cannot overwrite schema 2; its offline work is retai
     const resultPath = `/users/${owner.localId}/programs/${current.fields.program.stringValue}/results`;
     const cloud = await (await firestoreFetch(owner.idToken, resultPath)).json();
     const saved = JSON.parse(cloud.documents[0].fields.payload.stringValue);
-    assert.equal(saved.notes, "Protected version two");
+    assert.equal(saved.notes, "Protected version three");
     assert.deepEqual(Object.values(saved.taskFeedback)[0].actualSets, Array(count).fill(2));
 
     const rejectsNewBackup = await oldPage.evaluate(async () => {
       const { validateBackup } = await import("./src/app-data.mjs");
       const { initialApplication } = await import("./src/initial.mjs");
       try {
-        validateBackup({ ...initialApplication(), version: 2 });
+        validateBackup({ ...initialApplication(), version: 3 });
         return false;
       } catch {
         return true;
@@ -1207,18 +1209,23 @@ test("Local upgrade preserves the account queue and isolates new guest backups f
       const storage = await import("./src/local-store.mjs");
       const { initialApplication } = await import("./src/initial.mjs");
       const legacyKey = "endurance_lab_personal_plan_v1";
-      const protectedKey = "endurance_lab_personal_plan_v2";
+      const previousKey = "endurance_lab_personal_plan_v2";
+      const protectedKey = "endurance_lab_personal_plan_v3";
       const legacy = initialApplication();
-      legacy.baseline.pulls = 25;
+      legacy.baseline.pulls = 15;
       localStorage.setItem(legacyKey, JSON.stringify(legacy));
+      const previous = { ...legacy, version: 2, baseline: { ...legacy.baseline, pulls: 25 } };
+      localStorage.setItem(previousKey, JSON.stringify(previous));
       const expected = storage.guestBackupSource();
+      if (JSON.parse(expected).baseline.pulls !== 25) throw new Error("Version two backup not selected");
       const migrated = storage.loadGuest(expected);
       migrated.baseline.pulls = 30;
       const serialized = await storage.saveGuest(migrated, expected, () => true);
       legacy.baseline.pulls = 5;
       localStorage.setItem(legacyKey, JSON.stringify(legacy));
+      localStorage.setItem(previousKey, JSON.stringify({ ...previous, baseline: { ...previous.baseline, pulls: 10 } }));
       const guestPreserved = storage.loadGuest().baseline.pulls === 30 &&
-        JSON.parse(serialized).version === 2 && localStorage.getItem(protectedKey) === serialized;
+        JSON.parse(serialized).version === 3 && localStorage.getItem(protectedKey) === serialized;
 
       const openLegacy = () => new Promise((resolve, reject) => {
         const request = indexedDB.open("endurance-lab-sync-v1", 1);
@@ -1343,7 +1350,7 @@ test("Remaining-week preview is read only until confirmation and preserves recor
         checks: Object.fromEntries(day.tasks.map(task => [task.taskId, true])),
         actual: Object.fromEntries(day.tasks.map(task => [task.taskId, task.target])) };
       const serialized = JSON.stringify(backupForExport(application));
-      localStorage.setItem("endurance_lab_personal_plan_v2", serialized);
+      localStorage.setItem("endurance_lab_personal_plan_v3", serialized);
       return { serialized, key, dayIndex: day.index };
     });
     await page.reload();
@@ -1358,11 +1365,11 @@ test("Remaining-week preview is read only until confirmation and preserves recor
     await page.locator("#replanAcknowledged").check();
     await action(page, "preview-replan").click();
     await action(page, "apply-replan").waitFor();
-    assert.equal(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v2")), seeded.serialized);
+    assert.equal(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")), seeded.serialized);
     await action(page, "apply-replan").click();
-    await page.waitForFunction(original => localStorage.getItem("endurance_lab_personal_plan_v2") !== original, seeded.serialized);
+    await page.waitForFunction(original => localStorage.getItem("endurance_lab_personal_plan_v3") !== original, seeded.serialized);
     await page.locator("#dialogHost").locator('[role="dialog"]').waitFor({ state: "detached" });
-    const updated = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v2")));
+    const updated = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")));
     const original = JSON.parse(seeded.serialized);
     assert.deepEqual(updated.logs, original.logs);
     assert.deepEqual(updated.plans[0].days.find(day => day.index === seeded.dayIndex),
@@ -1422,6 +1429,12 @@ test("Adaptive activation creates a new week after explicit calibration and sync
       return { plans: plans.documents.map(document => JSON.parse(document.fields.payload.stringValue)), results: results.documents.map(document => JSON.parse(document.fields.payload.stringValue)) };
     };
     const before = await getRecords();
+    await page.locator("details.history-collapse > summary").click();
+    await page.locator("#progressForecast").waitFor();
+    assert.ok((await page.locator("#progressForecast").textContent()).includes("Недостаточно сопоставимых замеров"));
+    assert.deepEqual(await getRecords(), before);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.locator("details.history-collapse > summary").click();
     await action(page, "activate-adaptive").click();
     for (const exercise of ["pulls", "pushes", "squats"]) {
       await page.locator(`[data-adaptive-reference="${exercise}"]`).fill("150");
@@ -1431,6 +1444,12 @@ test("Adaptive activation creates a new week after explicit calibration and sync
       if (await band.count()) await band.fill("30");
     }
     await page.locator("#adaptiveAcknowledged").check();
+    await page.locator('[data-adaptive-forecast="pushes"]').fill("");
+    await action(page, "preview-adaptive").click();
+    await page.locator("#adaptiveValidation").waitFor();
+    assert.equal(await page.locator('[data-adaptive-forecast="pushes"]').getAttribute("aria-invalid"), "true");
+    assert.ok((await page.locator("#adaptiveValidation").textContent()).includes("прогноз дополнительных повторений"));
+    await page.locator('[data-adaptive-forecast="pushes"]').fill("0");
     await action(page, "preview-adaptive").click();
     await action(page, "apply-adaptive").waitFor();
     assert.deepEqual(await getRecords(), before);
@@ -1446,11 +1465,22 @@ test("Adaptive activation creates a new week after explicit calibration and sync
     assert.ok(plan.days.flatMap(day => day.tasks).some(task => task.variant === "strict"));
     await second.goto(origin);
     await signIn(second, email, password);
-    await second.getByText("Engine 2.0", { exact: true }).waitFor();
+    await second.getByText("Engine 2.1", { exact: true }).waitFor();
     assert.equal(await action(second, "next-view-week").isDisabled(), true);
     await action(second, "generate-next").click();
     await second.locator("#adaptiveForm").waitFor();
     assert.equal(await second.locator('[data-adaptive-reference="pulls"]').inputValue(), "150");
+    for (const exercise of ["pulls", "pushes", "squats"]) {
+      await second.locator(`[data-adaptive-forecast="${exercise}"]`).fill("0");
+      await second.locator(`[data-adaptive-readiness="${exercise}"]`).selectOption("1");
+      const bandField = second.locator(`[data-adaptive-band="${exercise}"]`);
+      if (await bandField.count()) await bandField.fill("30");
+    }
+    await second.locator("#adaptiveDeload").check();
+    await second.locator("#adaptiveAcknowledged").check();
+    await action(second, "preview-adaptive").click();
+    await second.getByText(/^Разгрузка по запросу\./).waitFor();
+    assert.deepEqual(await getRecords(), after);
     await action(second, "close-dialog").click();
     await trainingDay(page);
     const check = page.locator("[data-task-check]").first();
@@ -1472,5 +1502,88 @@ test("Adaptive activation creates a new week after explicit calibration and sync
   } finally {
     await first.close();
     await peer.close();
+  }
+});
+
+
+test("CrossFit day recommendations keep the original plan and separate WOD from profile results", { timeout: 45000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  try {
+    const page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "local");
+    const seeded = await page.evaluate(async () => {
+      const { initialApplication } = await import("./src/initial.mjs");
+      const { createTraining } = await import("./src/training.mjs");
+      const { previewNextAdaptiveWeek, applyNextAdaptiveWeek } = await import("./src/adaptive-next-week.mjs");
+      const application = initialApplication();
+      application.settings.startDate = "2026-03-02";
+      application.settings.bandsEnabled = false;
+      application.baseline = { pulls: 25, pushes: 36, squats: 80 };
+      application.strictPulls = 20;
+      const previous = createTraining(() => application).generateWeek(0);
+      application.plans.push(previous);
+      for (const day of previous.days.filter(entry => entry.crossfit)) {
+        application.logs[`0-${day.index}`] = { saved: true, checks: {}, actual: {}, crossfit: { completed: false } };
+      }
+      const input = { asOf: "2026-03-09", reference: { pulls: 150, pushes: 200, squats: 400 },
+        forecast: { pulls: 0, pushes: 0, squats: 0 }, readiness: { pulls: 1, pushes: 1, squats: 1 } };
+      const next = applyNextAdaptiveWeek(application, previewNextAdaptiveWeek(application, input), input.asOf);
+      const day = next.plans.at(-1).days.find(entry => entry.crossfit && entry.tasks.length);
+      next.selectedDay = day.index;
+      const serialized = JSON.stringify({ ...next, version: 3 });
+      localStorage.setItem("endurance_lab_personal_plan_v3", serialized);
+      return { serialized, day: day.index, taskId: day.tasks.find(task => task.exercise === "pushes").taskId, pullsId: day.tasks.find(task => task.exercise === "pulls").taskId, squatsId: day.tasks.find(task => task.exercise === "squats").taskId };
+    });
+    await page.reload();
+    await action(page, "advise-crossfit-day").waitFor();
+    await page.locator('[data-wod-overlap="pulls"]').selectOption("after");
+    await page.locator('[data-wod-overlap="pushes"]').selectOption("before");
+    await page.locator('[data-wod-overlap="squats"]').selectOption("after");
+    await action(page, "advise-crossfit-day").click();
+    await page.locator("#crossfitDayAdvice").getByText("После CrossFit заполни фактические данные WOD", { exact: true }).first().waitFor();
+    const acceptBefore = page.locator(`#crossfitDayAdvice [data-action="confirm-day-prescription"][data-task-id="${seeded.taskId}"]`);
+    await acceptBefore.click();
+    await page.locator(`[data-action="cancel-day-prescription"][data-task-id="${seeded.taskId}"]`).click();
+    await acceptBefore.click();
+    await page.locator(`[data-task-check="${seeded.taskId}"]`).check();
+    await page.locator(`[data-task-actual="${seeded.taskId}"]`).fill("15");
+    await page.locator("details").filter({ has: page.getByText("Фактическая нагрузка CrossFit", { exact: true }) }).locator("summary").click();
+    await page.locator("#wodState").selectOption("completed");
+    await page.locator("#wodRPE").selectOption("7");
+    for (const [exercise, repetitions, effort] of [["pulls", "20", "5"], ["pushes", "0", "0"], ["squats", "40", "9"]]) {
+      await page.locator(`[data-wod-reps="${exercise}"]`).fill(repetitions);
+      await page.locator(`[data-wod-effort="${exercise}"]`).selectOption(effort);
+    }
+    await action(page, "advise-crossfit-day-after").click();
+    const advice = page.locator("#crossfitDayAdviceAfter");
+    await advice.getByText("Задание уже принято", { exact: true }).waitFor();
+    await advice.getByText("Высокое усилие — отложи профильную работу", { exact: true }).waitFor();
+    await advice.locator(`[data-action="confirm-day-prescription"][data-task-id="${seeded.pullsId}"]`).click();
+    await advice.locator(`[data-action="confirm-day-prescription"][data-task-id="${seeded.squatsId}"]`).click();
+    const pulls = page.locator(`[data-task-check="${seeded.pullsId}"]`).locator("..");
+    await pulls.locator("[data-task-check]").check();
+    await pulls.locator("[data-task-actual]").fill(await pulls.locator("[data-task-actual]").getAttribute("placeholder"));
+    assert.equal(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")), seeded.serialized);
+    await page.locator("#sessionExertion").selectOption("7");
+    await action(page, "save-session").click();
+    await page.waitForFunction(original => localStorage.getItem("endurance_lab_personal_plan_v3") !== original, seeded.serialized);
+    const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")));
+    const original = JSON.parse(seeded.serialized);
+    assert.deepEqual(saved.plans, original.plans);
+    const result = saved.logs[`1-${seeded.day}`];
+    assert.equal(result.actual[seeded.taskId], 15);
+    assert.equal(result.crossfit.movements.pulls.repetitions, 20);
+    assert.equal(result.crossfit.movements.squats.repetitions, 40);
+    assert.equal(result.taskFeedback[seeded.taskId].dayPrescription.phase, "before");
+    assert.equal(result.taskFeedback[seeded.pullsId].dayPrescription.phase, "after");
+    assert.equal(result.taskFeedback[seeded.pullsId].dayPrescription.reason, "reduced");
+    assert.equal(result.taskFeedback[seeded.squatsId].dayPrescription.phase, "pause");
+    assert.equal(result.actual[seeded.squatsId], 0);
+    await page.reload();
+    await page.getByText("Согласованный пропуск", { exact: true }).first().waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await context.close();
   }
 });

@@ -135,11 +135,14 @@ test("Detailed feedback rejects inconsistent sums, missing marks, excess sets an
   assert.throws(() => validateBackup(application));
 });
 
-test("Version two backups round-trip and future versions fail closed", () => {
+test("Version three backups round-trip, versions one and two migrate and future versions fail closed", () => {
   const application = program();
   const versioned = backupForExport(application);
-  assert.equal(versioned.version, 2);
+  assert.equal(versioned.version, 3);
   assert.equal(application.version, 1);
-  assert.deepEqual(validateBackup(JSON.parse(JSON.stringify(versioned))), validateBackup(application));
-  assert.throws(() => validateBackup({ ...versioned, version: 3 }));
+  const expected = validateBackup(application);
+  for (const version of [1, 2, 3]) {
+    assert.deepEqual(validateBackup(JSON.parse(JSON.stringify({ ...versioned, version }))), expected);
+  }
+  assert.throws(() => validateBackup({ ...versioned, version: 4 }));
 });

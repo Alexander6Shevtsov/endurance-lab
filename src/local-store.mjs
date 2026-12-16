@@ -2,7 +2,8 @@ import { backupForExport, validateBackup } from "./app-data.mjs";
 import { initialApplication } from "./initial.mjs";
 
 const guestKey = "endurance_lab_personal_plan_v1";
-const protectedGuestKey = "endurance_lab_personal_plan_v2";
+const previousGuestKey = "endurance_lab_personal_plan_v2";
+const protectedGuestKey = "endurance_lab_personal_plan_v3";
 const databaseName = "endurance-lab-sync-v1";
 
 export function loadGuest(serialized = guestBackupSource()) {
@@ -20,7 +21,7 @@ export async function saveGuest(application, expected, isCurrent) {
 }
 
 export function guestBackupSource() {
-  return localStorage.getItem(protectedGuestKey) ?? localStorage.getItem(guestKey);
+  return localStorage.getItem(protectedGuestKey) ?? localStorage.getItem(previousGuestKey) ?? localStorage.getItem(guestKey);
 }
 
 function requestResult(request) {
@@ -34,7 +35,7 @@ export class StorageUpgradeBlockedError extends Error {}
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 2);
+    const request = indexedDB.open(databaseName, 3);
     let blocked = false;
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains("accounts")) request.result.createObjectStore("accounts");

@@ -141,8 +141,12 @@ function adaptiveMetadata(value) {
     if (required && exerciseKeys.some(exercise => !Object.hasOwn(source, exercise))) invalid();
     return Object.fromEntries(Object.entries(source).map(([exercise, entry]) => [exercise, normalize(entry)]));
   };
+  const reference = movementMap(value.reference, amount => integer(amount, 0, 999999));
+  const weeklyCeiling = value.weeklyCeiling === undefined ? undefined : movementMap(value.weeklyCeiling, amount => integer(amount, 0, 999999));
+  if (weeklyCeiling && exerciseKeys.some(exercise => weeklyCeiling[exercise] > reference[exercise])) invalid();
   return {
-    reference: movementMap(value.reference, amount => integer(amount, 0, 999999)),
+    reference,
+    ...(weeklyCeiling !== undefined ? { weeklyCeiling } : {}),
     forecast: movementMap(value.forecast, amount => integer(amount, 0, 999999)),
     readiness: movementMap(value.readiness, amount => number(amount, .5, 1)),
     cadenceGoals: movementMap(value.cadenceGoals ?? {}, amount => integer(amount, 1, 300), false),
@@ -173,9 +177,19 @@ function plan(value) {
     };
   });
   if (days.length !== 7) invalid();
+  const adaptation = value.engine !== undefined ? adaptiveMetadata(value.adaptation) : undefined;
+  if (adaptation?.weeklyCeiling) {
+    for (const exercise of exerciseKeys) {
+      const tasks = days.flatMap(day => day.tasks).filter(item => item.exercise === exercise);
+      if (tasks.some(item => item.test || !item.setTargets || !item.variant)) invalid();
+      const scheduled = tasks.filter(item => item.variant !== "resisted" && item.variant !== "assisted")
+        .reduce((total, item) => total + item.target, 0);
+      if (scheduled > Math.max(0, adaptation.weeklyCeiling[exercise] - adaptation.forecast[exercise])) invalid();
+    }
+  }
   return {
     index, weekNumber: integer(value.weekNumber ?? index + 1, index + 1, index + 1), startDate,
-    ...(value.engine !== undefined ? { engine: choice(value.engine, ["adaptive-v2"]), adaptation: adaptiveMetadata(value.adaptation) } : {}),
+    ...(value.engine !== undefined ? { engine: choice(value.engine, ["adaptive-v2"]), adaptation } : {}),
     maxima: exerciseNumbers(value.maxima, 1),
     adjustment: number(value.adjustment, 0.1, 5),
     rationale: text(value.rationale ?? "", 2500),
@@ -197,6 +211,14 @@ function taskFeedback(value) {
   if (value.actualSets !== undefined) {
     clean.actualSets = array(value.actualSets, 100, amount => integer(amount, 0, 9999));
     if (!clean.actualSets.length || clean.actualSets.reduce((total, amount) => total + amount, 0) > 99999) invalid();
+  }
+  if (value.dayPrescription !== undefined) {
+    const prescription = object(value.dayPrescription);
+    const phase = choice(prescription.phase, ["before", "after", "pause"]);
+    const setTargets = array(prescription.setTargets, 100, amount => integer(amount, 1, 9999));
+    const reason = choice(prescription.reason, ["hold", "reduced", "budget", "pain", "high-effort"]);
+    if ((phase === "pause") !== !setTargets.length || (phase === "pause" ? !["budget", "pain", "high-effort"].includes(reason) : !["hold", "reduced"].includes(reason))) invalid();
+    clean.dayPrescription = { phase, setTargets, reason };
   }
   if (value.restSeconds !== undefined) clean.restSeconds = integer(value.restSeconds, 0, 3600);
   if (value.activeSeconds !== undefined) clean.activeSeconds = integer(value.activeSeconds, 1, 86400);
@@ -367,7 +389,19 @@ function validateRelationships(application) {
     for (const task of dayInfo.tasks) {
       const feedback = entry.taskFeedback?.[task.taskId];
       if (feedback && (!entry.saved || entry.checks?.[task.taskId] !== true || !Number.isInteger(entry.actual?.[task.taskId]))) invalid();
-      if (feedback?.actualSets && (feedback.actualSets.length !== task.sets || feedback.actualSets.reduce((total, amount) => total + amount, 0) !== entry.actual[task.taskId])) invalid();
+      const prescription = feedback?.dayPrescription;
+      if (prescription) {
+        const original = task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
+        const targets = prescription.setTargets;
+        if (application.plans[weekIndex].engine !== "adaptive-v2" || !dayInfo.crossfit || task.test ||
+            task.strengthBand || task.bandCode !== "off" || ["assisted", "resisted"].includes(task.variant) ||
+            targets.length > original.length || targets.some((amount, position) => amount > original[position]) ||
+            (prescription.phase === "after" && entry.crossfit?.completed !== true && entry.crossfit?.completed !== false) ||
+            (prescription.phase === "pause" && (entry.actual[task.taskId] !== 0 || feedback.actualSets))) invalid();
+        const unchanged = targets.length === original.length && targets.every((amount, position) => amount === original[position]);
+        if (prescription.phase !== "pause" && (prescription.reason === "hold") !== unchanged) invalid();
+      }
+      if (feedback?.actualSets && (feedback.actualSets.length !== (prescription?.setTargets.length ?? task.sets) || feedback.actualSets.reduce((total, amount) => total + amount, 0) !== entry.actual[task.taskId])) invalid();
     }
   }
   for (const name of Object.keys(application.customSessions)) checkedDayKey(name, weeks);
@@ -375,12 +409,12 @@ function validateRelationships(application) {
 }
 
 export function backupForExport(application) {
-  return { ...application, version: 2 };
+  return { ...application, version: 3 };
 }
 
 export function validateBackup(source) {
   object(source);
-  if (![1, 2].includes(source.version)) invalid();
+  if (![1, 2, 3].includes(source.version)) invalid();
   const configuration = settings(source.settings);
   const application = {
     version: 1,

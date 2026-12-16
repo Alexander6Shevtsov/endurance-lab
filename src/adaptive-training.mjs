@@ -48,7 +48,7 @@ function measured(record) {
 
 function easy(record) {
   const performance = measured(record);
-  return Boolean(performance?.complete && !record.pain &&
+  return Boolean(performance?.complete && !record.pain && !record.adjusted && record.phase !== "after" &&
     (record.role !== "long" || record.uninterrupted === true) &&
     (record.plannedCadence == null || (measuredCadence(record) ?? 0) >= record.plannedCadence) &&
     (record.plannedRestSeconds == null || (Number.isInteger(record.restSeconds) && record.restSeconds <= record.plannedRestSeconds)) &&
@@ -77,15 +77,16 @@ export function prescribeTask({ exercise, variant, role, maximum, week, history 
   const baselineReps = Math.max(1, Math.floor(maximum * ratio));
   const ceiling = Math.max(1, Math.min(maximum - 1, Math.floor(maximum * settings.ceiling)));
   const comparable = relevant.filter(record => record.variant === variant && record.role === role &&
-    record.weekType === "work" && validTargets(record.setTargets)).sort((first, second) => first.week - second.week);
+    record.weekType === "work" && (validTargets(record.setTargets) || record.status === "skipped" && validTargets(record.originalSetTargets))).sort((first, second) => first.week - second.week);
   const latest = comparable.at(-1);
   const performance = measured(latest);
   let count = settings.sets;
   let total = count * baselineReps;
   let reason = "initial-calibration";
   if (latest) {
-    const previousTotal = sum(latest.setTargets);
-    count = Math.min(settings.sets, latest.setTargets.length);
+    const originalTargets = validTargets(latest.originalSetTargets) ? latest.originalSetTargets : latest.setTargets;
+    const previousTotal = sum(originalTargets);
+    count = Math.min(settings.sets, originalTargets.length);
     total = previousTotal;
     reason = "hold";
     if (latest.week < week - 4) {
@@ -95,8 +96,10 @@ export function prescribeTask({ exercise, variant, role, maximum, week, history 
       reason = "skip-no-progression";
     } else if (performance && performance.total === 0) {
       return taskResult(base, [], "no-repetitions-reassess", "calibration");
+    } else if (latest.adjusted && performance?.complete && !(latest.rpe >= 9)) {
+      reason = "hold-after-adjustment";
     } else if (performance && (!performance.complete || latest.rpe >= 9)) {
-      const multiplier = latest.rpe === 10 || performance.total < previousTotal * .8 ? .8 : .9;
+      const multiplier = latest.rpe === 10 || performance.total < performance.target * .8 ? .8 : .9;
       total = Math.min(Math.floor(previousTotal * multiplier), performance.total);
       if (!performance.complete && performance.detailed) {
         const shortest = Math.min(...performanceRecordSets(latest));
@@ -133,14 +136,15 @@ function performanceRecordSets(record) {
   return record.actualSets.length ? record.actualSets : [0];
 }
 
-function capExerciseVolume(tasks, previousVolume, reservedVolume = 0) {
+function capExerciseVolume(tasks, previousVolume, reservedVolume = 0, exactCeiling) {
   if (!Number.isSafeInteger(previousVolume) || previousVolume < 0 || previousVolume > 999999) {
     throw new RangeError("Invalid reference volume");
   }
   if (!Number.isSafeInteger(reservedVolume) || reservedVolume < 0 || reservedVolume > 999999) throw new RangeError("Invalid reserved volume");
   const planned = tasks.filter(task => task.status === "planned");
   const requested = sum(planned.map(task => task.total));
-  const ceiling = previousVolume === 0 ? 0 : Math.max(previousVolume + 1, Math.floor(previousVolume * 1.10 + 1e-8));
+  if (exactCeiling !== undefined && (!Number.isSafeInteger(exactCeiling) || exactCeiling < 0 || exactCeiling > 999999)) throw new RangeError("Invalid exact weekly ceiling");
+  const ceiling = exactCeiling ?? (previousVolume === 0 ? 0 : Math.max(previousVolume + 1, Math.floor(previousVolume * 1.10 + 1e-8)));
   const budget = Math.max(0, ceiling - reservedVolume);
   if (requested <= budget) return tasks;
   const allocation = planned.map((task, position) => {
@@ -162,7 +166,7 @@ function capExerciseVolume(tasks, previousVolume, reservedVolume = 0) {
 }
 
 export function prescribeWeek({ maxima, strictPulls = 0, technique = "strict", week, history = [], crossfitSessions = 0,
-  readiness = {}, deload = false, painCleared = {}, referenceVolume = {}, allowProgress = {}, reservedVolume = {}, cadenceGoals = {}, omitStrengthFor = [] }) {
+  readiness = {}, deload = false, painCleared = {}, referenceVolume = {}, allowProgress = {}, reservedVolume = {}, cadenceGoals = {}, omitStrengthFor = [], weeklyCeiling = {} }) {
   if (!maxima || !["strict", "kipping", "butterfly"].includes(technique) ||
       !Number.isInteger(crossfitSessions) || crossfitSessions < 0 || crossfitSessions > 7) throw new RangeError("Invalid week input");
   const roles = crossfitSessions >= 4 ? ["strength", "long"] : ["strength", "density", "long"];
@@ -173,7 +177,7 @@ export function prescribeWeek({ maxima, strictPulls = 0, technique = "strict", w
       return prescribeTask({ exercise, variant, role, maximum, week, history,
         readiness: readiness[exercise] ?? 1, deload, painCleared: painCleared[exercise] === true, allowProgress: allowProgress[exercise] !== false, cadenceGoal: role === "long" ? cadenceGoals[exercise] : undefined });
     });
-    return Object.hasOwn(referenceVolume, exercise) ? capExerciseVolume(prescribed, referenceVolume[exercise], reservedVolume[exercise] ?? 0) : prescribed;
+    return Object.hasOwn(referenceVolume, exercise) ? capExerciseVolume(prescribed, referenceVolume[exercise], reservedVolume[exercise] ?? 0, weeklyCeiling[exercise]) : prescribed;
   });
   return { week, deload, roles, tasks };
 }

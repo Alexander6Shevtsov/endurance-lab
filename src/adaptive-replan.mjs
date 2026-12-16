@@ -104,7 +104,8 @@ export function previewRemainingWeek(source, options = {}) {
     spent += workload.movements[exercise].additionalCrossfitReps;
     const external = remainingExternalVolume[exercise];
     const reference = confirmedReferenceVolume[exercise];
-    const ceiling = reference ? Math.max(reference + 1, Math.floor(reference * 1.10 + 1e-8)) : 0;
+    const legacyCeiling = reference ? Math.max(reference + 1, Math.floor(reference * 1.10 + 1e-8)) : 0;
+    const ceiling = plan.adaptation?.weeklyCeiling ? Math.min(reference, plan.adaptation.weeklyCeiling[exercise]) : legacyCeiling;
     let budget = Math.max(0, ceiling - spent - external);
     const pain = all.painMovements.includes(exercise) && canonicalJSON(all.painEvents[exercise]) !== canonicalJSON(plan.adaptation?.painClearance?.[exercise] ?? []);
     const incompatible = [...lockedTasks, ...upcoming].some(({ task }) => !supportedTask(task)) ||

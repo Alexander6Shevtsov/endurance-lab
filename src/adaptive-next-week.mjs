@@ -2,6 +2,7 @@ import { canonicalJSON, exportRecords, validateBackup } from "./app-data.mjs";
 import { inspectTrainingHistory } from "./adaptive-history.mjs";
 import { prescribeWeek } from "./adaptive-training.mjs";
 import { assessWorkload } from "./adaptive-workload.mjs";
+import { assessDeload, deloadReasonLabel, estimateWeeklyVolume } from "./adaptive-weekly-volume.mjs";
 import { createTraining } from "./training.mjs";
 import { exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
 
@@ -11,8 +12,8 @@ const techniques = { strict: "Строгие", kipping: "Kipping", butterfly: "B
 const reasonLabels = {
   "pain-review": "Боль: движение приостановлено", "maximum-unknown-or-too-low": "Уточни максимум",
   "weekly-volume-cap": "Лимит недельного объёма", "initial-calibration": "Калибровка по максимуму",
-  "two-easy-exposures": "Два лёгких выполнения", "reduced-readiness": "Снижение из-за усталости",
-  "underperformance-or-high-effort": "Высокое усилие или недобор", "hold": "Закрепление нагрузки",
+  "two-easy-exposures": "Два лёгких выполнения", "reduced-readiness": "Снижение: восстановление или недостаток подтверждённых данных",
+  "underperformance-or-high-effort": "Высокое усилие или недобор", "hold": "Закрепление нагрузки", "hold-after-adjustment": "Облегчённое задание выполнено: базовый объём сохранён",
   "deload": "Разгрузка", "deload-with-fatigue": "Разгрузка и усталость",
   "skip-no-progression": "После пропуска", "return-after-gap": "Возвращение после перерыва",
   "no-repetitions-reassess": "Требуется калибровка", "band-calibration": "Отдельная калибровка резинки",
@@ -106,7 +107,8 @@ function makeTask(prescription) {
 
 export function previewNextAdaptiveWeek(source, options = {}) {
   const application = validateBackup(source);
-  const { asOf, reference = {}, forecast = {}, readiness = {}, bandReference = {}, cadenceGoals = {}, painClearance = {}, deloadRequested = false } = options;
+  const { asOf, reference = {}, forecast = {}, readiness = {}, bandReference = {}, cadenceGoals = {}, painClearance = {}, deloadRequested = false, automaticVolume } = options;
+  if (automaticVolume !== undefined && typeof automaticVolume !== "boolean") throw new RangeError("Invalid weekly volume policy");
   if (!validISODate(asOf)) throw new RangeError("Invalid local date");
   if (!application.plans.length || application.plans.length >= 64) return { status: "unavailable" };
   const report = inspectTrainingHistory(application);
@@ -144,12 +146,28 @@ export function previewNextAdaptiveWeek(source, options = {}) {
       (!previous.engine || previous.deloadWeek || recent.some(row => row.engine === engine && row.status === "completed"));
   }
   const scheduledDeload = report.week % 16 === 3 || report.week % 16 === 11;
-  const deload = Boolean(deloadRequested || scheduledDeload || exerciseKeys.filter(exercise => effective[exercise] <= .75).length >= 2);
+  const weekFinished = previous.days.at(-1).date < asOf;
+  const completedWorkWeeks = weekFinished && application.plans.length >= 2 &&
+    application.plans.slice(-2).every(plan => !plan.testWeek && !plan.deloadWeek);
+  const deloadAssessment = assessDeload({ report,
+    readiness: Object.fromEntries(exerciseKeys.map(exercise => [exercise, workload.movements[exercise].readiness])),
+    requested: deloadRequested, scheduled: scheduledDeload, completedWorkWeeks });
+  const deload = automaticVolume === undefined
+    ? Boolean(deloadRequested || scheduledDeload || exerciseKeys.filter(exercise => effective[exercise] <= .75).length >= 2)
+    : deloadAssessment.deload;
+  const volume = automaticVolume === undefined ? null : Object.fromEntries(exerciseKeys.map(exercise => [exercise,
+    estimateWeeklyVolume({ report, exercise, baseline: reference[exercise], readiness: readiness[exercise],
+      automatic: automaticVolume, weekFinished, deload,
+      paused: report.painMovements.includes(exercise) && !cleared[exercise],
+      returning: cleared[exercise] && !sameEvents(previous.adaptation?.painClearance?.[exercise], clearance[exercise]) })
+  ]));
+  const nextReference = volume ? Object.fromEntries(exerciseKeys.map(exercise => [exercise, volume[exercise].reference])) : reference;
+  const weeklyCeiling = volume ? Object.fromEntries(exerciseKeys.map(exercise => [exercise, volume[exercise].ceiling])) : undefined;
   // Legacy task doses and their timing are not treated as equivalent V2 role prescriptions.
   const history = report.adaptationHistory.filter(row => row.engine === engine || row.pain);
   const proposal = prescribeWeek({ maxima: report.maxima, strictPulls: report.strictPulls, technique: report.technique,
     week: report.week, history, crossfitSessions: report.crossfitSessions, readiness: effective, allowProgress,
-    deload, painCleared: cleared, referenceVolume: reference, reservedVolume: forecast, cadenceGoals, omitStrengthFor: bands });
+    deload, painCleared: cleared, referenceVolume: nextReference, reservedVolume: forecast, cadenceGoals, omitStrengthFor: bands, weeklyCeiling });
   for (const exercise of bands) proposal.tasks.push(bandPrescription({ exercise, application, report, reference: bandReference[exercise],
     readiness: effective[exercise], allowProgress: allowProgress[exercise], deload,
     paused: report.painMovements.includes(exercise) && !cleared[exercise] }));
@@ -174,8 +192,9 @@ export function previewNextAdaptiveWeek(source, options = {}) {
     if (day.tasks.length) { day.role = role; day.kind = "training"; }
   }
   const plan = { ...calendar, engine, testWeek: false, deloadWeek: deload, crossfitFactor: 1,
-    rationale: "Индивидуальная дозировка по максимумам, результатам, восстановлению и недельному бюджету.",
-    adaptation: { reference, forecast, readiness, bandReference: Object.fromEntries(bands.map(exercise => [exercise, bandReference[exercise]])),
+    rationale: "Индивидуальная дозировка по максимумам, результатам, восстановлению и недельному бюджету." +
+      (automaticVolume !== undefined && deload ? ` ${deloadReasonLabel(deloadAssessment.reason)}.` : ""),
+    adaptation: { reference: nextReference, ...(weeklyCeiling ? { weeklyCeiling } : {}), forecast, readiness, bandReference: Object.fromEntries(bands.map(exercise => [exercise, bandReference[exercise]])),
       cadenceGoals, painClearance: clearance } };
   const candidate = structuredClone(application);
   candidate.plans.push(plan);
@@ -184,7 +203,8 @@ export function previewNextAdaptiveWeek(source, options = {}) {
   candidate.step = 3;
   const validated = validateBackup(candidate);
   return { status: "preview", options: structuredClone(options), signature: sourceSignature(application), asOf, report, proposal,
-    effective, allowProgress, bands, candidate: validated, plan: validated.plans.at(-1) };
+    effective, allowProgress, bands, volume, deloadAssessment: automaticVolume === undefined ? null : deloadAssessment,
+    candidate: validated, plan: validated.plans.at(-1) };
 }
 
 export function applyNextAdaptiveWeek(source, preview, asOf) {
