@@ -438,3 +438,70 @@ test("CrossFit pull-ups without technique confirmation and separate resisted wor
   report.additional.push({ week: 1, exercise: "pulls", bandCode: "red", repetitions: 20, rpe: 4 });
   assert.equal(volumeEstimate(report).ceiling, 100);
 });
+
+test("Persisted exact weekly ceilings cannot exceed their confirmed references", () => {
+  const application = fixture();
+  const input = options(application, { automaticVolume: true });
+  const preview = previewNextAdaptiveWeek(application, input);
+  const next = applyNextAdaptiveWeek(application, preview, input.asOf);
+  assert.deepEqual(validateBackup(next).plans.at(-1).adaptation.weeklyCeiling, input.reference);
+  for (const exercise of ["pulls", "pushes", "squats"]) {
+    const tampered = structuredClone(next);
+    const adaptation = tampered.plans.at(-1).adaptation;
+    adaptation.weeklyCeiling[exercise] = adaptation.reference[exercise] + 1;
+    assert.throws(() => validateBackup(tampered));
+  }
+});
+
+test("Automatic weekly budgets remain bounded over 72 adaptive weeks with CrossFit and resistance", () => {
+  let totalWeeks = 0;
+  const exercises = ["pulls", "pushes", "squats"];
+  for (const crossfitDays of [[], [1, 3, 5], [0, 1, 2, 4, 6]]) {
+    for (const bands of [false, true]) {
+      let application = fixture({ bands, crossfitDays });
+      application.settings.technique = "strict";
+      for (let week = 1; week <= 12; week++) {
+        const previous = application.plans.at(-1);
+        const asOf = addDays(previous.startDate, 7);
+        const reference = previous.adaptation?.reference ?? { pulls: 45, pushes: 70, squats: 140 };
+        const input = options(application, {
+          asOf, automaticVolume: true, reference,
+          forecast: week % 6 === 0 ? { pulls: 999, pushes: 999, squats: 999 } :
+            crossfitDays.length ? { pulls: 5, pushes: 10, squats: 20 } : { pulls: 0, pushes: 0, squats: 0 },
+          readiness: week % 5 === 0 ? { pulls: .75, pushes: .9, squats: 1 } : { pulls: 1, pushes: 1, squats: 1 }
+        });
+        const before = canonicalJSON(exportRecords(application));
+        const preview = previewNextAdaptiveWeek(application, input);
+        assert.equal(preview.status, "preview");
+        const repeated = previewNextAdaptiveWeek(application, input);
+        assert.deepEqual(repeated.plan, preview.plan);
+        for (const exercise of exercises) {
+          const result = preview.volume[exercise];
+          const adaptation = preview.plan.adaptation;
+          const total = tasksOf(preview, exercise).filter(task => task.variant !== "resisted")
+            .reduce((sum, task) => sum + task.target, 0);
+          assert.equal(result.baseline, reference[exercise]);
+          assert.equal(adaptation.reference[exercise], result.reference);
+          assert.equal(adaptation.weeklyCeiling[exercise], result.ceiling);
+          assert.ok(result.reference >= reference[exercise]);
+          assert.ok(result.reference <= Math.floor(reference[exercise] * 1.1 + 1e-8));
+          assert.ok(result.ceiling <= result.reference);
+          assert.ok(total <= Math.max(0, result.ceiling - input.forecast[exercise]));
+        }
+        const next = applyNextAdaptiveWeek(application, preview, asOf);
+        assert.equal(canonicalJSON(exportRecords(application)), before);
+        assert.deepEqual(next.plans.slice(0, -1), application.plans);
+        assert.deepEqual(next.logs, application.logs);
+        assert.deepEqual(next.customSessions, application.customSessions);
+        assert.throws(() => applyNextAdaptiveWeek(next, preview, asOf));
+        application = fromRecords(exportRecords(next), {
+          step: next.step, viewWeek: next.viewWeek, selectedDay: next.selectedDay
+        });
+        assert.deepEqual(application.plans.at(-1).adaptation, next.plans.at(-1).adaptation);
+        recordWeek(application, application.plans.at(-1), week % 7 === 0 ? 9 : 5);
+        totalWeeks++;
+      }
+    }
+  }
+  assert.equal(totalWeeks, 72);
+});
