@@ -214,7 +214,7 @@ test("Локальная программа, тренировки, JSON, моб�
   await action(page, "edit-maxima").click();
   await page.locator("#max_pulls").fill("21");
   await action(page, "save-maxima").click();
-  await page.getByText("21 / 106").waitFor();
+  await page.locator(".metric-value").filter({ hasText: /^21\s*\/\s*106$/ }).waitFor();
 
   for (const chip of await page.locator(".day-chip").all()) {
     await selectDay(page, chip);
@@ -510,7 +510,7 @@ test("Эмуляция Google-пользователя и отказ при не
   const publish = await fetch(`${documentEndpoint}/profile/current`, { method: "PATCH", headers, body: JSON.stringify({ fields: manifest }) });
   assert.equal(publish.status, 200);
   await until(page, "#syncStatus", "error");
-  await page.getByText(/18 \/ 130/).waitFor();
+  await page.locator(".metric-value").filter({ hasText: /^18\s*\/\s*130$/ }).waitFor();
   await context.close();
 });
 
