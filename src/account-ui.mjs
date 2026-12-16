@@ -8,6 +8,7 @@ const cleanupLabels = { profile: "Настройки и цели", plans: "Пл�
 
 const statusNames = {
   local: "Локально",
+  restoring: "Восстанавливаем вход…",
   pending: "Синхронизация…",
   synced: "Синхронизировано",
   offline: "Офлайн",
@@ -67,6 +68,19 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
   let firebase;
   let initializing;
   let firebaseFailed = false;
+  const sessionMarker = "endurance-lab-account-present";
+  let accountPresent = false;
+  try { accountPresent = localStorage.getItem(sessionMarker) === "1"; } catch {}
+  let authResolved = false;
+  let restoreBlocked = false;
+
+  function rememberAccount(present) {
+    accountPresent = present;
+    try {
+      if (present) localStorage.setItem(sessionMarker, "1");
+      else localStorage.removeItem(sessionMarker);
+    } catch {}
+  }
   let user;
   let session;
   let cloud;
@@ -113,7 +127,17 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
   }
 
   async function changeUser(person, force = false) {
-    if (!force && user?.uid === person?.uid && (session || !person)) return;
+    if (!authResolved && !person && accountPresent && !navigator.onLine) {
+      restoreBlocked = true;
+      changing = false;
+      updateStatus({ type: "restoring" });
+      setMessage("Не удалось восстановить вход без сети. Подключись к интернету и обнови страницу.", true);
+      return;
+    }
+    if (!force && authResolved && user?.uid === person?.uid && (session || !person)) return;
+    authResolved = true;
+    restoreBlocked = false;
+    rememberAccount(Boolean(person));
     const token = ++generation;
     user = person;
     changing = true;
@@ -186,12 +210,26 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
       firebaseFailed = false;
       initializing = import("./firebase-client.mjs").then(({ initializeFirebase }) => {
         firebase = initializeFirebase();
-        firebase.watchUser(person => { void changeUser(person); }, failure => setMessage(describeError(failure), true));
+        firebase.watchUser(person => { void changeUser(person); }, failure => {
+          changing = false;
+          if (!authResolved && !accountPresent) selectScope(null);
+          else if (!authResolved) restoreBlocked = true;
+          updateStatus({ type: accountPresent ? "restoring" : "local" });
+          setMessage(describeError(failure), true);
+        });
         onFirebaseReady();
         drawAccount();
       }).catch(() => {
         initializing = undefined;
         firebaseFailed = true;
+        changing = false;
+        if (!accountPresent) {
+          selectScope(null);
+          updateStatus({ type: "local" });
+        } else {
+          restoreBlocked = true;
+          updateStatus({ type: "restoring" });
+        }
         drawAccount();
       });
     }
@@ -239,7 +277,9 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
     const focused = dialog.contains(document.activeElement) ? document.activeElement.dataset.account : null;
     const previousEmail = dialog.querySelector("#accountEmail")?.value;
     let content;
-    if (!user) {
+    if (!user && (!authResolved && changing || restoreBlocked)) {
+      content = `<p>${restoreBlocked ? "Сессия аккаунта не восстановлена. Локальные данные аккаунта не изменены. Подключись к интернету и обнови страницу." : "Восстанавливаем сессию аккаунта…"}</p>`;
+    } else if (!user) {
       const registration = accountView === "register";
       content = `<p>Войди, чтобы синхронизировать тренировочный прогресс между устройствами.</p>
         <form id="accountForm">
@@ -260,7 +300,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
         !user.providerData.some(provider => provider.providerId === "google.com");
       content = `<p class="account-email"><strong>${escapeHTML(user.email ?? "Аккаунт Firebase")}</strong></p>
         <p>${statusNames[syncStatus.type]}${syncStatus.type === "offline" ? ". Изменения сохранены в этом браузере и отправятся при подключении." : ""}</p>
-        ${syncStatus.type !== "verify" ? "" : '<p>Открой ссылку из письма и проверь подтверждение. До этого изменения сохраняются на устройстве.</p>'}
+        ${syncStatus.type !== "verify" ? "" : '<p>Открой ссылку из письма и проверь подтверждение. Если письма нет, проверь папку «Спам». До подтверждения изменения сохраняются на устройстве.</p>'}
         ${cloudConflict ? `<section class="account-conflict">
           <h3>Данные изменились на другом устройстве</h3>
           <p>${whole ? "Выбери программу, которая будет активной. Можно скачать обе версии." : "Выбери версию для совпадающих записей. Независимые правки объединятся."}</p>
@@ -343,7 +383,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
       if (registration) {
         const credentials = await firebase.register(email, password);
         await firebase.sendVerification(credentials.user);
-        setMessage("Письмо с подтверждением отправлено.");
+        setMessage("Письмо с подтверждением отправлено. Если письма нет, проверь папку «Спам».");
       } else {
         await firebase.emailSignIn(email, password);
       }
@@ -369,7 +409,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
       const address = email.value.trim();
       runAccountAction(async () => {
         await firebase.resetPassword(address);
-        setMessage("Если аккаунт существует, на указанный email придёт ссылка для восстановления.");
+        setMessage("Если аккаунт существует, на указанный email придёт ссылка для восстановления. Проверь также папку «Спам».");
       });
     }
     if (action === "google") runAccountAction(() => firebase.googleSignIn());
@@ -387,7 +427,7 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
     if (action === "discard-and-sign-out") runAccountAction(() => firebase.signOut());
     if (action === "resend") runAccountAction(async () => {
       await firebase.sendVerification(user);
-      setMessage("Письмо с подтверждением отправлено.");
+      setMessage("Письмо с подтверждением отправлено. Если письма нет, проверь папку «Спам».");
     });
     if (action === "verify") runAccountAction(async () => {
       const current = session;
@@ -490,6 +530,8 @@ export function startAccountUI({ selectScope, onData, canPull, canReplace, lockP
   }
   window.addEventListener("focus", checkVerification);
 
+  changing = true;
+  updateStatus({ type: "restoring" });
   void init();
   return { wake: () => session?.requestChanges() };
 }
