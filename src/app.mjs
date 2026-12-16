@@ -275,7 +275,13 @@ function renderCrossfitFeedback(dayInfo,saved){
 }
 function readCrossfitFeedback(dayInfo){
   const state=document.getElementById("wodState")?.value;
-  if(!dayInfo.crossfit||!state)return undefined;
+  if(!dayInfo.crossfit)return undefined;
+  if(!state){
+    const populated=[...mainContent.querySelectorAll("#wodMinutes,#wodRPE,[data-wod-reps],[data-wod-effort]")].some(field=>field.value!=="")||
+      [...mainContent.querySelectorAll("#wodPain,[data-wod-pain]")].some(field=>field.checked);
+    if(populated)throw new Error("Выбери статус CrossFit или очисти введённые данные.");
+    return undefined;
+  }
   if(state==="skipped")return {completed:false};
   const rpeField=document.getElementById(dayInfo.kind==="training"?"wodRPE":"crossfitRPE");
   const rpe=numericValue(rpeField?.value,1,10);
