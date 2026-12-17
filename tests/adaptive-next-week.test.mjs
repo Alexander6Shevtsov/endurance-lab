@@ -813,3 +813,23 @@ test("Simple planner protects historical pain and skips expired dates", () => {
   assert.ok(returning.plan.days.flatMap(entry => entry.tasks).length > 0);
   assert.ok(returning.plan.adaptation.weeklyCeiling.pulls <= Math.floor(returning.plan.adaptation.reference.pulls * .5));
 });
+
+
+test("Simple initial week is generated from maxima with light bands and no WOD input", () => {
+  const application = initialApplication();
+  application.settings.startDate = "2026-03-02";
+  application.baseline = { pulls: 25, pushes: 35, squats: 100 };
+  application.strictPulls = 18;
+  const options = { asOf: "2026-03-02", simple: true, firstWeek: true };
+  const preview = previewNextAdaptiveWeek(application, options);
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.plan.index, 0);
+  assert.deepEqual(tasksOf(preview, "pulls", "butterfly").find(task => task.taskId.includes("density")).setTargets, [8, 8, 8, 8]);
+  assert.deepEqual(tasksOf(preview, "pushes", "bodyweight").find(task => task.taskId.includes("density")).setTargets, [12, 12, 12, 12]);
+  assert.deepEqual(tasksOf(preview, "squats", "bodyweight").find(task => task.taskId.includes("density")).setTargets, [35, 35, 35, 35]);
+  assert.ok(preview.plan.days.flatMap(day => day.tasks).filter(task => task.variant === "resisted").every(task => task.bandCode === "light"));
+  const next = applyNextAdaptiveWeek(application, preview, options.asOf);
+  assert.equal(next.plans.length, 1);
+  assert.equal(application.plans.length, 0);
+  assert.deepEqual(next.logs, {});
+});
