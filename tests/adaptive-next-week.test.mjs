@@ -833,3 +833,29 @@ test("Simple initial week is generated from maxima with light bands and no WOD i
   assert.equal(application.plans.length, 0);
   assert.deepEqual(next.logs, {});
 });
+
+
+test("Simple resistance prescription progresses from aggregate repetitions without detailed set records", () => {
+  let application = initialApplication();
+  application.settings.startDate = "2026-03-02";
+  application.baseline = { pulls: 25, pushes: 35, squats: 100 };
+  application.strictPulls = 18;
+  const options = { simple: true, firstWeek: true, asOf: "2026-03-02" };
+  const first = previewNextAdaptiveWeek(application, options);
+  application = applyNextAdaptiveWeek(application, first, options.asOf);
+  recordWeek(application, first.plan, 6);
+  for (const day of first.plan.days) {
+    const log = application.logs[`0-${day.index}`];
+    if (!log) continue;
+    delete log.taskFeedback;
+    delete log.crossfit;
+    const band = day.tasks.find(task => task.exercise === "pushes" && task.variant === "resisted");
+    if (band) log.actual[band.taskId] = 34;
+  }
+  const next = previewNextAdaptiveWeek(application, { simple: true, asOf: "2026-03-09" });
+  const band = tasksOf(next, "pushes", "resisted")[0];
+  assert.equal(band.bandCode, "light");
+  assert.equal(band.target, 30);
+  assert.equal(band.targetRPE, 7);
+  assert.ok(band.setTargets.every(amount => amount <= 10));
+});
