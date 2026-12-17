@@ -360,17 +360,19 @@ function renderTrainingSession(plan,dayInfo){
     const checked=Boolean(saved?.checks?.[task.taskId]);
     const count=saved?.actual?.[task.taskId]??"";
     const exerciseLabel=exerciseInfo[task.exercise]?.title||task.exercise;
+    const techniqueLabel=task.exercise==="pulls"?({strict:"Строгие",butterfly:"Butterfly",kipping:"Kipping",assisted:"С помощью"}[task.variant]??(task.taskId==="strength_strict"?"Строгие":"")):"";
+    const name=exerciseLabel+(techniqueLabel?" · "+techniqueLabel:"");
     const originalTargets=task.setTargets??Array.from({length:task.sets},()=>task.reps);
     const prescription=saved?.taskFeedback?.[task.taskId]?.dayPrescription;
-    if(prescription)dailyPrescriptions[task.taskId]=prescription;
     const targets=prescription?.setTargets??originalTargets;
-    const expression=task.test?"1 подход · максимум":!targets.length?"Согласованный пропуск":`${targets.every(amount=>amount===targets[0])?`${targets.length} × ${targets[0]}`:targets.join(" / ")}${task.tag==="EMOM"?" · EMOM":""}`;
-    const feedback=saved?.taskFeedback?.[task.taskId];
-    const rpeSelect=`<div class="rpe-inline"><label for="effort_${task.taskId}">RPE упражнения</label><select id="effort_${task.taskId}" data-task-effort="${task.taskId}"><option value="">Не указано</option>${[1,2,3,4,5,6,7,8,9,10].map(value=>`<option value="${value}" ${saved?.taskExertions?.[task.taskId]===value?"selected":""}>${value}</option>`).join("")}</select></div>`;
-    const detailed=`<details class="task-detail" ${feedback?"open":""}><summary>Записать подходы, время и боль</summary><p class="task-note">Заполняй все подходы (0 — не выполнен) или оставь все пустыми для записи только общего количества. Плановые числа не подставляются автоматически.</p><div class="set-feedback-grid">${originalTargets.map((amount,position)=>`<label class="set-feedback-field" ${position>=targets.length?"hidden":""}>Подход ${position+1}${task.test?"":` · план ${targets[position]??amount}`}<input aria-label="Подход ${position+1}: ${exerciseLabel}" data-task-set="${task.taskId}" type="number" min="0" max="9999" step="1" ${position>=targets.length?"disabled":""} value="${feedback?.actualSets?.[position]??""}" placeholder="Факт"></label>`).join("")}</div><div class="set-feedback-grid"><label class="set-feedback-field">Средний отдых, сек.<input data-task-rest="${task.taskId}" type="number" min="0" max="3600" step="1" value="${feedback?.restSeconds??""}" placeholder="Не указан"></label><label class="set-feedback-field">Время работы без отдыха, сек.<input data-task-time="${task.taskId}" type="number" min="1" max="86400" step="1" value="${feedback?.activeSeconds??""}" placeholder="Не указано"></label></div><label class="set-feedback-field">Все подходы без остановок внутри подхода<select data-task-continuous="${task.taskId}"><option value="">Не указано</option><option value="yes" ${feedback?.uninterrupted===true?"selected":""}>Да</option><option value="no" ${feedback?.uninterrupted===false?"selected":""}>Нет</option></select></label><label class="pain-label"><input type="checkbox" data-task-pain="${task.taskId}" ${feedback?.pain?"checked":""}> Боль при этом упражнении</label></details>`;
-    return `<div class="task-row"><input type="checkbox" data-task-check="${task.taskId}" id="task_${task.taskId}" aria-label="Отметить: ${exerciseLabel}" ${checked?"checked":""}><div><label class="task-name" for="task_${task.taskId}">${exerciseLabel}${task.tag?` <span class="task-tag">${escapeHTML(task.tag)}</span>`:""}</label><div class="task-prescription">${expression}${task.targetRPE?` · целевой RPE ${task.targetRPE}`:""}${task.bandCode!=="off"?` · ${escapeHTML(bandName(task.exercise,task.bandCode))}`:""}${task.restSeconds!==undefined&&task.sets>1?` · отдых ${task.restSeconds} сек.`:""}${task.targetCadence?` · ориентир ${task.targetCadence} повт./мин`:""}</div><div class="task-note">${escapeHTML(task.description)}</div><div class="task-note" data-day-prescription-note>${prescription?prescription.phase==="pause"?"Согласованный пропуск":`Принято: ${targets.join(" / ")} повт. · ${prescription.phase==="before"?"до":"после"} CrossFit`:""}</div>${plan.engine==="adaptive-v2"&&dayInfo.crossfit&&!plan.testWeek?`<button type="button" class="ghost-button small-button" data-action="cancel-day-prescription" data-task-id="${task.taskId}" data-cancel-day-prescription hidden>Отменить принятое задание</button>`:""}${rpeSelect}${detailed}</div><div class="actual-field"><label for="actual_${task.taskId}">Факт, всего</label><input id="actual_${task.taskId}" data-task-actual="${task.taskId}" type="number" min="0" max="99999" step="1" placeholder="${task.test?"Повторы":targets.reduce((total,amount)=>total+amount,0)}" value="${escapeHTML(count)}"></div></div>`;
+    const expression=task.test?"1 подход · максимум":!targets.length?"Согласованный пропуск":targets.every(amount=>amount===targets[0])?targets.length+" × "+targets[0]:targets.join(" / ");
+    const tag=task.tag==="EMOM"?"Выносливость":task.tag;
+    const continuous=task.test||dayInfo.role==="long";
+    const actualLabel=continuous?"Повторения подряд (1 подход)":"Факт, всего";
+    const description=task.tag==="EMOM"?"Выполняй обычные подходы с отдыхом между ними.":task.description;
+    return `<div class="task-row"><input type="checkbox" data-task-check="${task.taskId}" id="task_${task.taskId}" aria-label="Отметить: ${escapeHTML(name)}" ${checked?"checked":""}><div><label class="task-name" for="task_${task.taskId}">${escapeHTML(name)}${tag?` <span class="task-tag">${escapeHTML(tag)}</span>`:""}</label><div class="task-prescription">${expression}${task.bandCode!=="off"?` · ${escapeHTML(bandName(task.exercise,task.bandCode))}`:""}${task.restSeconds!==undefined&&task.sets>1?` · отдых ${task.restSeconds} сек.`:""}</div><div class="task-note">${escapeHTML(description)}</div><div class="rpe-inline"><label for="effort_${task.taskId}">RPE упражнения</label><select id="effort_${task.taskId}" data-task-effort="${task.taskId}"><option value="">Не указано</option>${[1,2,3,4,5,6,7,8,9,10].map(value=>`<option value="${value}" ${saved?.taskExertions?.[task.taskId]===value?"selected":""}>${value}</option>`).join("")}</select></div></div><div class="actual-field"><label for="actual_${task.taskId}">${actualLabel}</label><input id="actual_${task.taskId}" data-task-actual="${task.taskId}" type="number" min="0" max="99999" step="1" placeholder="${task.test?"Повторы":targets.reduce((total,amount)=>total+amount,0)}" value="${escapeHTML(count)}"></div></div>`;
   }).join("");
-  return `${dayInfo.crossfit?`<div class="subtle-alert">В этот день CrossFit. Записывай профильные повторения отдельно от WOD.</div>${renderCrossfitDayAssistant(plan,dayInfo)}`:""}<div class="task-list">${tasks}</div><div class="session-footer"><div class="session-controls"><div><label for="sessionExertion">Общий RPE тренировки</label><select id="sessionExertion"><option value="">Выбери усилие</option>${[1,2,3,4,5,6,7,8,9,10].map(value=>`<option value="${value}" ${saved?.exertion===value?"selected":""}>${value} / ${value<=6?"легко":value===7?"рабочая":value===8?"тяжело":"очень тяжело"}</option>`).join("")}</select></div><div><label for="sessionNotes">Заметки</label><textarea id="sessionNotes" maxlength="1000" placeholder="Самочувствие, техника…">${escapeHTML(saved?.notes||"")}</textarea></div></div>${dayInfo.crossfit?renderCrossfitFeedback(dayInfo,saved):""}${plan.engine&&dayInfo.crossfit&&!plan.testWeek?`<button type="button" class="secondary-button" data-action="advise-crossfit-day-after">Обновить рекомендации после CrossFit</button><div id="crossfitDayAdviceAfter" role="status" aria-live="polite"></div>`:""}<label class="pain-label"><input type="checkbox" id="sessionPain" ${saved?.pain?"checked":""}> Боль во время тренировки</label><div class="session-button-row"><button type="button" class="primary-button" data-action="save-session">${saved?.saved?"Обновить результат":"Сохранить тренировку"}</button><span class="saved-chip">${saved?.saved?"✓ Результат записан":"Отметь выполненные задания и RPE"}</span></div></div>`;
+  return `${dayInfo.crossfit?'<div class="subtle-alert">День CrossFit. Записывай только повторения нашей тренировки, без WOD. Если WOD нагружает те же мышцы, выполни профильное упражнение после него только при достаточном восстановлении.</div>':""}<div class="task-list">${tasks}</div><div class="session-footer"><div class="session-controls"><div><label for="sessionExertion">Общий RPE тренировки</label><select id="sessionExertion"><option value="">Выбери усилие</option>${[1,2,3,4,5,6,7,8,9,10].map(value=>`<option value="${value}" ${saved?.exertion===value?"selected":""}>${value} / ${value<=6?"легко":value===7?"рабочая":value===8?"тяжело":"очень тяжело"}</option>`).join("")}</select></div><div><label for="sessionNotes">Заметки</label><textarea id="sessionNotes" maxlength="1000" placeholder="Самочувствие, техника…">${escapeHTML(saved?.notes||"")}</textarea></div></div><label class="pain-label"><input type="checkbox" id="sessionPain" ${saved?.pain?"checked":""}> Боль во время тренировки</label><div class="session-button-row"><button type="button" class="primary-button" data-action="save-session">${saved?.saved?"Обновить результат":"Сохранить тренировку"}</button><span class="saved-chip">${saved?.saved?"✓ Результат записан":"Отметь выполненные задания и RPE"}</span></div></div>`;
 }
 function renderRecoverySession(plan,dayInfo){
   const saved=getWeekLog(plan.index,dayInfo.index);
@@ -423,10 +425,8 @@ function readCrossfitFeedback(dayInfo){
   if(Object.keys(movements).length)feedback.movements=movements;
   return feedback;
 }
-function renderCrossfitSession(plan,dayInfo){
-  const saved=getWeekLog(plan.index,dayInfo.index);
-  const completed=saved?.crossfit?.completed??Boolean(saved?.saved);
-  return `<div class="info-box" style="margin-top:0">Сегодня только твой CrossFit без дополнительного профильного задания. Укажи фактическую нагрузку.</div><div class="session-footer"><label class="pain-label"><input type="checkbox" id="crossfitComplete" ${completed?"checked":""}> CrossFit выполнен</label><div class="session-controls"><div><label for="crossfitRPE">Общая тяжесть</label><select id="crossfitRPE"><option value="">Выбери RPE</option>${[1,2,3,4,5,6,7,8,9,10].map(value=>`<option value="${value}" ${(saved?.crossfit?.rpe??saved?.exertion)===value?"selected":""}>${value}/10</option>`).join("")}</select></div></div><label class="pain-label"><input type="checkbox" id="crossfitPain" ${(saved?.crossfit?.pain??saved?.pain)?"checked":""}> Возникала боль без уточнения упражнения</label>${renderCrossfitFeedback(dayInfo,saved)}<div class="session-button-row"><button type="button" class="secondary-button" data-action="save-crossfit">Сохранить CrossFit</button></div></div>`;
+function renderCrossfitSession(){
+  return '<div class="info-box" style="margin-top:0">Сегодня CrossFit без дополнительной профильной тренировки. Заполнять результаты WOD не нужно.</div>';
 }
 function renderCustomList(plan,dayInfo){
   if(dayInfo.kind==="training"||dayInfo.kind==="crossfit")return "";
@@ -634,56 +634,42 @@ async function saveTrainingSession(){
   const plan=application.plans[application.viewWeek];
   const dayInfo=getWeekdayEntry(plan.days,application.selectedDay);
   if(dayInfo.kind!=="training")return;
-  const checks={};
-  const actual={};
-  const taskExertions={};
-  const taskFeedback={};
+  const previous=getWeekLog(plan.index,dayInfo.index);
+  const checks={},actual={},taskExertions={},taskFeedback={};
+  let invalidatedDetails=false;
   for(const task of dayInfo.tasks){
     const checkbox=mainContent.querySelector(`[data-task-check="${task.taskId}"]`);
     const input=mainContent.querySelector(`[data-task-actual="${task.taskId}"]`);
     const marked=Boolean(checkbox?.checked);
-    const observed=input?.value.trim();
-    const fields=[...mainContent.querySelectorAll(`[data-task-set="${task.taskId}"]:not(:disabled)`)];
-    const setValues=fields.map(field=>field.value.trim());
-    const restField=mainContent.querySelector(`[data-task-rest="${task.taskId}"]`);
-    const timeField=mainContent.querySelector(`[data-task-time="${task.taskId}"]`);
-    const exercisePain=Boolean(mainContent.querySelector(`[data-task-pain="${task.taskId}"]`)?.checked);
-    const feedback={};
-    const prescription=dailyPrescriptions[task.taskId];
-    if(prescription&&!marked){showToast("Подтверди факт для принятого задания, в том числе 0 при пропуске.");return;}
-    if(prescription)feedback.dayPrescription=prescription;
-    if(setValues.some(value=>value!=="")){
-      if(setValues.some(value=>value===""||numericValue(value,0,9999)===null)){showToast("Заполни все подходы или оставь все пустыми.");return;}
-      feedback.actualSets=setValues.map(value=>numericValue(value,0,9999));
-    }
-    if(restField?.value!==""){
-      const seconds=numericValue(restField.value,0,3600);
-      if(seconds===null){showToast("Проверь время отдыха.");return;}
-      feedback.restSeconds=seconds;
-    }
-    if(timeField?.value!==""){
-      const seconds=numericValue(timeField.value,1,86400);
-      if(seconds===null){showToast("Проверь время выполнения.");return;}
-      feedback.activeSeconds=seconds;
-    }
-    const continuous=mainContent.querySelector(`[data-task-continuous="${task.taskId}"]`)?.value;
-    if(continuous)feedback.uninterrupted=continuous==="yes";
-    if(exercisePain)feedback.pain=true;
-    if(!marked&&Object.keys(feedback).length){showToast("Отметь упражнение с записанными результатами или очисти подробности.");return;}
+    const observed=input?.value.trim()??"";
+    const oldFeedback=previous?.taskFeedback?.[task.taskId];
+    const prescription=oldFeedback?.dayPrescription;
+    if(prescription&&!marked){showToast("Сохрани отметку ранее принятого задания.");return;}
     if(marked){
-      const amount=feedback.actualSets?feedback.actualSets.reduce((total,value)=>total+value,0):observed===""&&!task.test&&!plan.engine?task.target:observed===""?null:numericValue(observed,task.test?1:0,99999);
-      if(feedback.actualSets&&(amount>99999||(task.test&&amount<1)||observed!==String(amount))){showToast("Общее число повторений должно совпадать с суммой подходов.");return;}
+      const amount=observed===""?null:numericValue(observed,task.test?1:0,99999);
+      if(amount===null){showToast("Введи число повторений: "+exerciseInfo[task.exercise].title);input?.focus();return;}
       if(prescription?.phase==="pause"&&amount!==0){showToast("Для согласованного пропуска укажи 0.");return;}
-      if(amount===null){showToast(`Введи число повторений: ${exerciseInfo[task.exercise].title}`);input?.focus();return;}
       checks[task.taskId]=true;
       actual[task.taskId]=amount;
       const effortField=mainContent.querySelector(`[data-task-effort="${task.taskId}"]`);
       const effortValue=Number(effortField?.value);
       if(effortField?.value&&Number.isInteger(effortValue)&&effortValue>=1&&effortValue<=10)taskExertions[task.taskId]=effortValue;
-      if(Object.keys(feedback).length)taskFeedback[task.taskId]=feedback;
+      if(oldFeedback){
+        const feedback={...oldFeedback};
+        if(previous.actual?.[task.taskId]!==amount){
+          for(const field of ["actualSets","restSeconds","activeSeconds","uninterrupted"]){
+            if(Object.hasOwn(feedback,field)){delete feedback[field];invalidatedDetails=true;}
+          }
+        }
+        if(Object.keys(feedback).length)taskFeedback[task.taskId]=feedback;
+      }else if((task.test||dayInfo.role==="long")&&amount>0&&!previous?.checks?.[task.taskId]){
+        taskFeedback[task.taskId]={uninterrupted:true};
+      }
     }else{
+      if(oldFeedback){showToast("Для сохранения ранее записанных подробностей не снимай отметку выполнения.");return;}
+      if(observed!==""&&Number(observed)>0){showToast("Отметь упражнение с введёнными повторениями.");return;}
       checks[task.taskId]=false;
-      actual[task.taskId]=observed!==""?(numericValue(observed,0,99999)??0):0;
+      actual[task.taskId]=0;
     }
   }
   const noCompletedTasks=!Object.values(checks).some(Boolean);
@@ -692,17 +678,20 @@ async function saveTrainingSession(){
   if(!allPaused&&(!Number.isInteger(exertion)||exertion<1||exertion>10)){showToast("Выбери оценку тяжести тренировки (RPE).");return;}
   const pain=Boolean(document.getElementById("sessionPain")?.checked);
   const notes=String(document.getElementById("sessionNotes")?.value||"").slice(0,1000);
-  let crossfit;
-  try{crossfit=readCrossfitFeedback(dayInfo);}catch(failure){showToast(failure.message);return;}
-  if(Object.values(dailyPrescriptions).some(entry=>entry.phase==="after")&&!crossfit){showToast("Для задания после CrossFit сохрани статус и нагрузку WOD.");return;}
   const applySession=async()=>{
-    application.logs[`${plan.index}-${dayInfo.index}`]={saved:true,checks,actual,taskExertions,...(crossfit?{crossfit}:{}),...(Object.keys(taskFeedback).length?{taskFeedback}:{}),...(exertion!==undefined?{exertion}:{}),pain,notes,updatedAt:new Date().toISOString()};
-    if (!await persistApplication()) return;
+    application.logs[`${plan.index}-${dayInfo.index}`]={saved:true,checks,actual,taskExertions,
+      ...(previous?.crossfit?{crossfit:previous.crossfit}:{}),...(Object.keys(taskFeedback).length?{taskFeedback}:{}),
+      ...(exertion!==undefined?{exertion}:{}),pain,notes,updatedAt:new Date().toISOString()};
+    if(!await persistApplication())return;
     renderApplication();
     showToast(pain?"Результат сохранён. Боль учтётся при снижении следующей нагрузки.":"Тренировка сохранена. Прогресс обновлён.");
   };
+  if(invalidatedDetails){
+    requestConfirmation({title:"Изменить прежний результат?",message:"Старые разбивки подходов и измерения времени больше не соответствуют новому количеству повторений. Будет сохранён новый итог, а ранее записанные данные WOD и отметки боли сохранятся.",confirmLabel:"Обновить результат",onConfirm:applySession});
+    return;
+  }
   if(noCompletedTasks){
-    requestConfirmation({title:"Отметить тренировку пропущенной?",message:"В этот день не отмечено ни одного выполненного задания. Пропуск учтётся при расчёте нагрузки следующей недели.",confirmLabel:"Сохранить пропуск",onConfirm:applySession});
+    requestConfirmation({title:"Отметить тренировку пропущенной?",message:"В этот день не отмечено ни одного выполненного задания.",confirmLabel:"Сохранить пропуск",onConfirm:applySession});
     return;
   }
   await applySession();
@@ -1130,7 +1119,7 @@ document.addEventListener("change",invalidateCrossfitAdvice);
 document.addEventListener("change",event=>{
   if (mainContent.contains(event.target) && event.target.matches("input, select, textarea")) draftIsDirty = true;
   if(event.target.id==="goalStartDate")updateDatePreview();
-  if(event.target.id==="crossfitComplete")document.getElementById("wodState").value=event.target.checked?"completed":"skipped";
+  if(event.target.id==="crossfitComplete"&&document.getElementById("wodState"))document.getElementById("wodState").value=event.target.checked?"completed":"skipped";
   if(event.target.id==="wodState"&&document.getElementById("crossfitComplete"))document.getElementById("crossfitComplete").checked=event.target.value==="completed";
   if(event.target.matches("[data-task-check]")&&event.target.checked){
     const taskId=event.target.dataset.taskCheck;
@@ -1138,7 +1127,7 @@ document.addEventListener("change",event=>{
     const plan=application.plans[application.viewWeek];
     const task=getWeekdayEntry(plan.days,application.selectedDay)?.tasks.find(entry=>entry.taskId===taskId);
     if(!task)return;
-    if(input&&input.value===""&&!task.test&&!plan.engine)input.value=task.target;
+    // Actual repetitions are always entered explicitly.
   }
 });
 backupFile.addEventListener("change",event=>{
