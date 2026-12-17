@@ -226,8 +226,10 @@ export function prescribeSimpleTask({ exercise, variant, role, maximum, week, hi
     } else if (!performance.complete || validEffort && effort >= 9) {
       total = Math.min(Math.floor(prescribed * simpleDosePolicy.hardReduction), performance.total);
       reason = "underperformance-or-high-effort";
+    } else if (performance.total > maximum * Math.max(settings.sets, latest.setTargets.length)) {
+      reason = "hold";
     } else if (validEffort && effort <= 7 && !latest.adjusted && latest.phase !== "after" && !deload &&
-        role !== "long" && performance.total > prescribed) {
+        latest.week === week - 1 && role !== "long" && performance.total > prescribed) {
       total = Math.max(prescribed, Math.floor(performance.total * simpleDosePolicy.observedRebase));
       reason = total > prescribed ? "observed-volume-recalibration" : "hold";
     } else if (validEffort && effort <= 6 && !latest.adjusted && latest.phase !== "after" && !deload &&
