@@ -248,12 +248,10 @@ test("Локальная программа, тренировки, JSON, моб�
 
   for (const chip of await page.locator(".day-chip").all()) {
     await selectDay(page, chip);
-    if (await page.locator("#crossfitComplete").isVisible()) break;
+    if (await page.getByText("Сегодня CrossFit без дополнительной профильной тренировки. Заполнять результаты WOD не нужно.").isVisible()) break;
   }
-  await page.locator("#crossfitComplete").check();
-  await page.locator("#crossfitRPE").selectOption("8");
-  await action(page, "save-crossfit").click();
-  await page.getByText("CrossFit учтён при планировании следующей недели.").waitFor();
+  await page.getByText("Сегодня CrossFit без дополнительной профильной тренировки. Заполнять результаты WOD не нужно.").waitFor();
+  assert.equal(await page.locator("#wodState").count(), 0);
   await action(page, "generate-next").click();
   await action(page, "confirm-pending").click();
   await page.getByText(/НЕДЕЛЯ 02/).first().waitFor();
@@ -1041,7 +1039,7 @@ test("Повреждённый манифест Firestore сохраняет л�
 });
 
 
-test("Detailed exercise feedback syncs across devices and survives an offline restart", { timeout: 75_000 }, async () => {
+test("Simple repetition and exercise RPE feedback syncs across devices and survives an offline restart", { timeout: 75_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
   const peer = await browser.newContext({ serviceWorkers: "block" });
   try {
@@ -1060,19 +1058,10 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
     const task = page.locator(".task-row").first();
     const taskId = await task.locator("[data-task-check]").getAttribute("data-task-check");
     await task.locator("[data-task-check]").check();
-    await task.locator("summary").click();
-    const fields = task.locator("[data-task-set]");
-    const count = await fields.count();
-    assert.ok(count > 1);
-    const actualSets = Array.from({ length: count }, (_, position) => position + 2);
-    for (let position = 0; position < count; position++) await fields.nth(position).fill(String(actualSets[position]));
-    const total = actualSets.reduce((sum, amount) => sum + amount, 0);
-    await until(page, `[data-task-actual="${taskId}"]`, String(total));
+    assert.equal(await task.locator("[data-task-set]").count(), 0);
+    const total = 19;
+    await task.locator("[data-task-actual]").fill(String(total));
     await task.locator("[data-task-effort]").selectOption("3");
-    await task.locator("[data-task-rest]").fill("140");
-    await task.locator("[data-task-time]").fill("45");
-    await task.locator("[data-task-continuous]").selectOption("yes");
-    await task.locator("[data-task-pain]").check();
     await page.locator("#sessionExertion").selectOption("4");
     await page.locator("#sessionNotes").fill("Detailed feedback");
     await action(page, "save-session").click();
@@ -1082,13 +1071,8 @@ test("Detailed exercise feedback syncs across devices and survives an offline re
     await signIn(second, email, password);
     await trainingDay(second);
     async function checkFeedback(current) {
-      const row = current.locator(`[data-task-set="${taskId}"]`);
-      assert.deepEqual(await row.evaluateAll(nodes => nodes.map(node => Number(node.value))), actualSets);
+      assert.equal(await current.locator(`[data-task-set="${taskId}"]`).count(), 0);
       await until(current, `[data-task-effort="${taskId}"]`, "3");
-      await until(current, `[data-task-rest="${taskId}"]`, "140");
-      await until(current, `[data-task-time="${taskId}"]`, "45");
-      await until(current, `[data-task-continuous="${taskId}"]`, "yes");
-      assert.equal(await current.locator(`[data-task-pain="${taskId}"]`).isChecked(), true);
       await until(current, `[data-task-actual="${taskId}"]`, String(total));
     }
     await checkFeedback(second);
@@ -1160,11 +1144,8 @@ for (const version of [1, 2]) test(`Schema ${version} client cannot overwrite sc
     await trainingDay(newPage);
     await until(newPage, "#sessionNotes", "Version one result");
     const task = newPage.locator(".task-row").first();
-    await task.locator("summary").click();
-    const sets = task.locator("[data-task-set]");
-    const count = await sets.count();
-    assert.ok(count > 1);
-    for (let position = 0; position < count; position++) await sets.nth(position).fill("2");
+    await task.locator("[data-task-actual]").fill("21");
+    assert.equal(await task.locator("[data-task-set]").count(), 0);
     await task.locator("[data-task-effort]").selectOption("3");
     await newPage.locator("#sessionNotes").fill("Protected version three");
     const draft = await newPage.locator("#sessionNotes").elementHandle();
@@ -1188,7 +1169,8 @@ for (const version of [1, 2]) test(`Schema ${version} client cannot overwrite sc
     const cloud = await (await firestoreFetch(owner.idToken, resultPath)).json();
     const saved = JSON.parse(cloud.documents[0].fields.payload.stringValue);
     assert.equal(saved.notes, "Protected version three");
-    assert.deepEqual(Object.values(saved.taskFeedback)[0].actualSets, Array(count).fill(2));
+    assert.ok(Object.values(saved.actual).includes(21));
+    assert.ok(Object.values(saved.taskExertions).includes(3));
 
     const rejectsNewBackup = await oldPage.evaluate(async () => {
       const { validateBackup } = await import("./src/app-data.mjs");
@@ -1282,7 +1264,7 @@ test("Local upgrade preserves the account queue and isolates new guest backups f
 });
 
 
-test("CrossFit workload remains separate from profile repetitions and syncs across devices", { timeout: 75000 }, async () => {
+test("Combined CrossFit days record only profile repetitions and sync across devices", { timeout: 75000 }, async () => {
   const first = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
   const peer = await browser.newContext({ serviceWorkers: "block" });
   try {
@@ -1296,40 +1278,28 @@ test("CrossFit workload remains separate from profile repetitions and syncs acro
     let combinedIndex;
     for (const chip of await page.locator(".day-chip").all()) {
       await selectDay(page, chip);
-      if (await page.locator("#sessionNotes").isVisible() && await page.locator("#wodRPE").count()) {
+      if (await page.locator("#sessionNotes").isVisible() && await page.getByText(/День CrossFit\. Записывай только/).isVisible()) {
         combinedIndex = await chip.getAttribute("data-index");
         break;
       }
     }
     assert.ok(combinedIndex !== undefined);
-    await page.locator("details").filter({ has: page.locator("#wodState") }).locator("summary").click();
-    await page.locator("#wodState").selectOption("completed");
-    await page.locator("#wodRPE").selectOption("7");
-    await page.locator("#wodMinutes").fill("45");
-    await page.locator('[data-wod-reps="pulls"]').fill("0");
-    await page.locator('[data-wod-effort="pulls"]').selectOption("0");
-    await page.locator('[data-wod-reps="squats"]').fill("120");
-    await page.locator('[data-wod-effort="squats"]').selectOption("9");
+    assert.equal(await page.locator("#wodState").count(), 0);
+    assert.equal(await page.locator("#wodRPE").count(), 0);
     await saveResult(page, "Independent workload", "13");
     await until(page, "#syncStatus", "synced");
     await second.goto(origin);
     await signIn(second, email, password);
     await selectDay(second, second.locator(`.day-chip[data-index="${combinedIndex}"]`));
     await until(second, "#sessionNotes", "Independent workload");
-    await until(second, "#wodMinutes", "45");
-    await until(second, "#wodRPE", "7");
-    await until(second, '[data-wod-reps="pulls"]', "0");
-    await until(second, '[data-wod-reps="pushes"]', "");
-    await until(second, '[data-wod-reps="squats"]', "120");
-    await until(second, '[data-wod-effort="squats"]', "9");
+    assert.equal(await second.locator("#wodState").count(), 0);
     assert.equal(await second.locator("[data-task-actual]").first().inputValue(), "13");
     const owner = await postAuth("accounts:signInWithPassword", { email, password, returnSecureToken: true });
     const path = `/users/${owner.localId}`;
     const manifest = await (await firestoreFetch(owner.idToken, `${path}/profile/current`)).json();
     const results = await (await firestoreFetch(owner.idToken, `${path}/programs/${manifest.fields.program.stringValue}/results`)).json();
     const result = JSON.parse(results.documents[0].fields.payload.stringValue);
-    assert.deepEqual(result.crossfit, { completed: true, rpe: 7, minutes: 45, pain: false,
-      movements: { pulls: { repetitions: 0, effort: 0 }, squats: { repetitions: 120, effort: 9 } } });
+    assert.equal(result.crossfit, undefined);
     assert.equal(Object.values(result.actual).reduce((total, amount) => total + amount, 0), 13);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally {
@@ -1496,7 +1466,7 @@ test("Automatic next-week planning needs only confirmation and syncs without cha
 });
 
 
-test("CrossFit day recommendations keep the original plan and separate WOD from profile results", { timeout: 45000 }, async () => {
+test("Simplified UI preserves historical detailed feedback and WOD on ordinary result edits", { timeout: 45000 }, async () => {
   const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
   try {
     const page = await pageFor(context);
@@ -1521,57 +1491,36 @@ test("CrossFit day recommendations keep the original plan and separate WOD from 
       const next = applyNextAdaptiveWeek(application, previewNextAdaptiveWeek(application, input), input.asOf);
       const day = next.plans.at(-1).days.find(entry => entry.crossfit && entry.tasks.length);
       next.selectedDay = day.index;
+      const task = day.tasks.find(entry => entry.exercise === "pushes");
+      const targets = task.setTargets;
+      next.logs[`1-${day.index}`] = { saved: true, checks: { [task.taskId]: true }, actual: { [task.taskId]: task.target },
+        taskExertions: { [task.taskId]: 6 }, exertion: 7,
+        taskFeedback: { [task.taskId]: { actualSets: targets, restSeconds: 90, uninterrupted: true,
+          dayPrescription: { phase: "before", setTargets: targets, reason: "hold" } } },
+        crossfit: { completed: true, rpe: 7, movements: { pulls: { repetitions: 20 }, squats: { repetitions: 40 } } } };
       const serialized = JSON.stringify({ ...next, version: 3 });
       localStorage.setItem("endurance_lab_personal_plan_v3", serialized);
       return { serialized, day: day.index, taskId: day.tasks.find(task => task.exercise === "pushes").taskId, pullsId: day.tasks.find(task => task.exercise === "pulls").taskId, squatsId: day.tasks.find(task => task.exercise === "squats").taskId };
     });
     await page.reload();
-    await action(page, "advise-crossfit-day").waitFor();
-    await page.locator('[data-wod-overlap="pulls"]').selectOption("after");
-    await page.locator('[data-wod-overlap="pushes"]').selectOption("before");
-    await page.locator('[data-wod-overlap="squats"]').selectOption("after");
-    await action(page, "advise-crossfit-day").click();
-    await page.locator("#crossfitDayAdvice").getByText("После CrossFit заполни фактические данные WOD", { exact: true }).first().waitFor();
-    const acceptBefore = page.locator(`#crossfitDayAdvice [data-action="confirm-day-prescription"][data-task-id="${seeded.taskId}"]`);
-    await acceptBefore.click();
-    await page.locator(`[data-action="cancel-day-prescription"][data-task-id="${seeded.taskId}"]`).click();
-    await acceptBefore.click();
-    await page.locator(`[data-task-check="${seeded.taskId}"]`).check();
-    await page.locator(`[data-task-actual="${seeded.taskId}"]`).fill("15");
-    await page.locator("details").filter({ has: page.getByText("Фактическая нагрузка CrossFit", { exact: true }) }).locator("summary").click();
-    await page.locator("#wodState").selectOption("completed");
-    await page.locator("#wodRPE").selectOption("7");
-    for (const [exercise, repetitions, effort] of [["pulls", "20", "5"], ["pushes", "0", "0"], ["squats", "40", "9"]]) {
-      await page.locator(`[data-wod-reps="${exercise}"]`).fill(repetitions);
-      await page.locator(`[data-wod-effort="${exercise}"]`).selectOption(effort);
-    }
-    await action(page, "advise-crossfit-day-after").click();
-    const advice = page.locator("#crossfitDayAdviceAfter");
-    await advice.getByText("Задание уже принято", { exact: true }).waitFor();
-    await advice.getByText("Высокое усилие — отложи профильную работу", { exact: true }).waitFor();
-    await advice.locator(`[data-action="confirm-day-prescription"][data-task-id="${seeded.pullsId}"]`).click();
-    await advice.locator(`[data-action="confirm-day-prescription"][data-task-id="${seeded.squatsId}"]`).click();
-    const pulls = page.locator(`[data-task-check="${seeded.pullsId}"]`).locator("..");
-    await pulls.locator("[data-task-check]").check();
-    await pulls.locator("[data-task-actual]").fill(await pulls.locator("[data-task-actual]").getAttribute("placeholder"));
-    assert.equal(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")), seeded.serialized);
-    await page.locator("#sessionExertion").selectOption("7");
+    await page.locator("#sessionNotes").waitFor();
+    assert.equal(await action(page, "advise-crossfit-day").count(), 0);
+    assert.equal(await page.locator("#wodState").count(), 0);
+    assert.equal(await page.locator("[data-task-set]").count(), 0);
+    const original = JSON.parse(seeded.serialized);
+    const oldResult = original.logs[`1-${seeded.day}`];
+    await until(page, `[data-task-actual="${seeded.taskId}"]`, String(oldResult.actual[seeded.taskId]));
+    await page.locator("#sessionNotes").fill("Legacy details preserved");
     await action(page, "save-session").click();
     await page.waitForFunction(original => localStorage.getItem("endurance_lab_personal_plan_v3") !== original, seeded.serialized);
     const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")));
-    const original = JSON.parse(seeded.serialized);
     assert.deepEqual(saved.plans, original.plans);
     const result = saved.logs[`1-${seeded.day}`];
-    assert.equal(result.actual[seeded.taskId], 15);
-    assert.equal(result.crossfit.movements.pulls.repetitions, 20);
-    assert.equal(result.crossfit.movements.squats.repetitions, 40);
-    assert.equal(result.taskFeedback[seeded.taskId].dayPrescription.phase, "before");
-    assert.equal(result.taskFeedback[seeded.pullsId].dayPrescription.phase, "after");
-    assert.equal(result.taskFeedback[seeded.pullsId].dayPrescription.reason, "reduced");
-    assert.equal(result.taskFeedback[seeded.squatsId].dayPrescription.phase, "pause");
-    assert.equal(result.actual[seeded.squatsId], 0);
+    assert.deepEqual(result.crossfit, oldResult.crossfit);
+    assert.deepEqual(result.taskFeedback, oldResult.taskFeedback);
+    assert.equal(result.actual[seeded.taskId], oldResult.actual[seeded.taskId]);
     await page.reload();
-    await page.getByText("Согласованный пропуск", { exact: true }).first().waitFor();
+    await until(page, "#sessionNotes", "Legacy details preserved");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally {
     await context.close();
