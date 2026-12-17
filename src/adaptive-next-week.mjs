@@ -4,7 +4,7 @@ import { prescribeWeek, prescribeSimpleTask } from "./adaptive-training.mjs";
 import { assessWorkload } from "./adaptive-workload.mjs";
 import { assessDeload, deloadReasonLabel, estimateWeeklyVolume } from "./adaptive-weekly-volume.mjs";
 import { createTraining } from "./training.mjs";
-import { exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
+import { bandOptions, exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
 
 const engine = "adaptive-v2";
 const labels = { strength: "Силовая выносливость", density: "Плотность", long: "Непрерывный подход" };
@@ -219,6 +219,58 @@ export function applyNextAdaptiveWeek(source, preview, asOf) {
 }
 
 
+function simpleBandPrescription({ exercise, application, report, readiness, allowProgress, deload, paused }) {
+  const available = bandOptions.filter(option => option.code !== "off").map(option => option.code);
+  const range = exercise === "pushes" ? { minimum: 6, maximum: 10 } : { minimum: 8, maximum: 12 };
+  const rows = report.history.filter(row => row.exercise === exercise && row.role === "strength" &&
+    row.variant === "resisted" && available.includes(row.bandCode) && row.weekType === "work" &&
+    row.week >= application.settings.bandOverrideWeek).sort((first, second) => first.week - second.week);
+  const latest = rows.at(-1);
+  const prior = rows.at(-2);
+  let bandCode = latest?.bandCode ?? application.settings.bands[exercise];
+  if (!available.includes(bandCode)) bandCode = available[0];
+  let total = latest ? sum(latest.setTargets) : 3 * range.minimum;
+  let reason = latest ? "band-hold" : "band-calibration";
+  const easy = row => row?.status === "completed" && !row.pain && Number.isInteger(row.rpe) &&
+    row.rpe >= 1 && row.rpe <= 7 && Number.isSafeInteger(row.actualTotal) &&
+    row.actualTotal >= sum(row.setTargets) && row.actualTotal <= 3 * range.maximum * 2;
+  const completed = latest?.week === report.week - 1 && easy(latest);
+  if (latest && (latest.status === "partial" || latest.rpe >= 9)) {
+    total = Math.min(Math.floor(total * .8), latest.actualTotal ?? total);
+    if (total < 3 * range.minimum && available.indexOf(bandCode) > 0) {
+      bandCode = available[available.indexOf(bandCode) - 1];
+      total = Math.min(3 * range.minimum, latest.actualTotal ?? total);
+    }
+    reason = "band-recovery";
+  } else if (latest && latest.week < report.week - 4) {
+    total = Math.floor(total * .8);
+    reason = "band-recovery";
+  } else if (allowProgress && !deload && readiness === 1 && completed) {
+    const upper = 3 * range.maximum;
+    if (total >= upper && prior?.week === latest.week - 1 && prior.bandCode === bandCode &&
+        sum(prior.setTargets) >= upper && easy(prior) && available.indexOf(bandCode) < available.length - 1) {
+      bandCode = available[available.indexOf(bandCode) + 1];
+      total = 3 * range.minimum;
+      reason = "band-progress";
+    } else if (total < upper && latest.actualTotal > total) {
+      total = Math.min(upper, Math.max(total, Math.floor(latest.actualTotal * .9)));
+      reason = "band-progress";
+    } else if (total < upper && prior?.week === latest.week - 1 && prior.bandCode === bandCode && easy(prior)) {
+      total = Math.min(upper, total + Math.max(1, Math.floor(total * .05)));
+      reason = "band-progress";
+    }
+  }
+  if (deload || readiness < 1) {
+    total = Math.floor(total * (deload ? .6 : 1) * readiness);
+    reason = "band-recovery";
+  }
+  total = Math.min(3 * range.maximum, Math.max(0, total));
+  const setTargets = paused ? [] : distribute(total, 3);
+  return { exercise, variant: "resisted", bandCode, role: "strength", restSeconds: 180,
+    targetRPE: deload ? 5 : 7, setTargets, total: sum(setTargets), reason: paused ? "pain-review" : reason,
+    status: paused ? "paused" : setTargets.length ? "planned" : "deferred" };
+}
+
 function capSimpleTasks(tasks, ceiling) {
   const planned = tasks.filter(task => task.status === "planned" && task.variant !== "resisted");
   const requested = sum(planned.map(task => task.total));
@@ -319,7 +371,7 @@ export function previewSimpleWeek(source, options = {}) {
     tasks.push(...movement);
     if (bands.includes(exercise)) {
       bandReference[exercise] = exercise === "pushes" ? 30 : 36;
-      tasks.push(bandPrescription({ exercise, application, report, reference: bandReference[exercise],
+      tasks.push(simpleBandPrescription({ exercise, application, report,
         readiness: paused ? .5 : returning ? .5 : hard ? .8 : 1, allowProgress: !incomplete && !returning,
         deload, paused }));
     }
