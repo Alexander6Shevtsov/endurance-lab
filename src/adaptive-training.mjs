@@ -181,3 +181,70 @@ export function prescribeWeek({ maxima, strictPulls = 0, technique = "strict", w
   });
   return { week, deload, roles, tasks };
 }
+
+
+export const simpleDosePolicy = Object.freeze({
+  strength: Object.freeze({ sets: 3, ratio: .45, ceiling: .60, restSeconds: 150 }),
+  density: Object.freeze({ sets: 4, ratio: .35, ceiling: .55, restSeconds: 90 }),
+  long: Object.freeze({ sets: 1, ratio: .65, ceiling: .85, restSeconds: null }),
+  easyIncrease: 1.05, reserveIncrease: 1.10, observedRebase: .90, hardReduction: .80,
+  deload: .60
+});
+
+export function prescribeSimpleTask({ exercise, variant, role, maximum, week, history = [], deload = false, painCleared = false }) {
+  const settings = simpleDosePolicy[role];
+  if (!["strength", "density", "long"].includes(role) || !matchingVariant(exercise, variant) ||
+      !exerciseNames.includes(exercise) || !Number.isSafeInteger(maximum) || maximum < 0 || maximum > 9999 ||
+      !Number.isSafeInteger(week) || week < 0 || !Array.isArray(history)) throw new RangeError("Invalid simple training input");
+  const base = { exercise, variant, role, maximum, restSeconds: settings.restSeconds, targetRPE: deload ? 5 : 7 };
+  const relevant = history.filter(row => row.exercise === exercise && Number.isSafeInteger(row.week) && row.week >= 0 && row.week < week);
+  if (!painCleared && relevant.some(row => row.pain)) return taskResult(base, [], "pain-review", "paused");
+  if (maximum < 2) return taskResult(base, [], "maximum-unknown-or-too-low", "calibration");
+  const comparable = relevant.filter(row => row.role === role && row.variant === variant && row.weekType === "work" &&
+    (row.bandCode === undefined || row.bandCode === "off") && validTargets(row.setTargets))
+    .sort((first, second) => first.week - second.week);
+  const latest = comparable.at(-1);
+  const prior = comparable.at(-2);
+  const initial = Math.max(1, Math.floor(maximum * settings.ratio)) * settings.sets;
+  const ceiling = Math.max(1, Math.min(maximum - 1, Math.floor(maximum * settings.ceiling))) * settings.sets;
+  let total = initial;
+  let reason = "initial-calibration";
+  if (latest) {
+    const prescribed = sum(latest.setTargets);
+    const performance = measured(latest);
+    const effort = latest.rpe;
+    const validEffort = Number.isInteger(effort) && effort >= 1 && effort <= 10;
+    total = prescribed;
+    reason = "hold";
+    if (latest.week < week - 4) {
+      total = Math.min(initial, Math.floor(prescribed * .85));
+      reason = "return-after-gap";
+    } else if (latest.status === "skipped" || !performance) {
+      reason = "skip-no-progression";
+    } else if (!performance.total) {
+      return taskResult(base, [], "no-repetitions-reassess", "calibration");
+    } else if (!performance.complete || validEffort && effort >= 9) {
+      total = Math.min(Math.floor(prescribed * simpleDosePolicy.hardReduction), performance.total);
+      reason = "underperformance-or-high-effort";
+    } else if (performance.total > maximum * Math.max(settings.sets, latest.setTargets.length)) {
+      reason = "hold";
+    } else if (validEffort && effort <= 7 && !latest.adjusted && latest.phase !== "after" && !deload &&
+        latest.week === week - 1 && role !== "long" && performance.total > prescribed) {
+      total = Math.max(prescribed, Math.floor(performance.total * simpleDosePolicy.observedRebase));
+      reason = total > prescribed ? "observed-volume-recalibration" : "hold";
+    } else if (validEffort && effort <= 6 && !latest.adjusted && latest.phase !== "after" && !deload &&
+        prior?.week === latest.week - 1 && latest.week === week - 1 && !prior.adjusted && prior.phase !== "after" &&
+        measured(prior)?.complete && Number.isInteger(prior.rpe) && prior.rpe >= 1 && prior.rpe <= 6 &&
+        (role !== "long" || latest.uninterrupted === true && prior.uninterrupted === true)) {
+      const multiplier = effort <= 5 && prior.rpe <= 5 ? simpleDosePolicy.reserveIncrease : simpleDosePolicy.easyIncrease;
+      total = Math.max(prescribed + 1, Math.floor(prescribed * multiplier + 1e-8));
+      reason = "two-easy-exposures";
+    }
+  }
+  if (deload) {
+    total = Math.floor(total * simpleDosePolicy.deload);
+    reason = "deload";
+  }
+  total = Math.min(ceiling, Math.max(1, total));
+  return taskResult(base, distribute(total, settings.sets), reason);
+}

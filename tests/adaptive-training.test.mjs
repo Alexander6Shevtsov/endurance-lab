@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { prescribeTask, prescribeWeek } from "../src/adaptive-training.mjs";
+import { prescribeTask, prescribeWeek, prescribeSimpleTask } from "../src/adaptive-training.mjs";
 
 const maxima = { pulls: 25, pushes: 36, squats: 80 };
 const input = { maxima, strictPulls: 20, technique: "butterfly", week: 0, crossfitSessions: 3 };
@@ -234,4 +234,44 @@ test("Weekly volume reservation recalculates estimated active time after allocat
   const task = taskFor(plan, "squats", "long");
   assert.ok(task.total < 68);
   assert.equal(task.estimatedActiveSeconds, Math.ceil(task.total * 60 / task.targetCadence));
+});
+
+
+const simpleInput = { exercise: "pulls", variant: "butterfly", role: "density", maximum: 25, week: 2 };
+const simpleHistory = { exercise: "pulls", variant: "butterfly", role: "density", week: 1,
+  weekType: "work", setTargets: [3, 3, 3, 3], actualTotal: 50, status: "completed", rpe: 6 };
+
+test("Aggregate-only prototype recalibrates an underprescribed session without claiming a new maximum", () => {
+  const result = prescribeSimpleTask({ ...simpleInput, history: [simpleHistory] });
+  assert.equal(result.total, 45);
+  assert.deepEqual(result.setTargets, [12, 11, 11, 11]);
+  assert.equal(result.maximum, 25);
+  assert.equal(result.reason, "observed-volume-recalibration");
+});
+
+test("Simple prototype initializes from maxima and isolates the training technique", () => {
+  assert.deepEqual(prescribeSimpleTask(simpleInput).setTargets, [8, 8, 8, 8]);
+  assert.deepEqual(prescribeSimpleTask({ ...simpleInput, exercise: "pushes", variant: "bodyweight", maximum: 35 }).setTargets, [12, 12, 12, 12]);
+  assert.deepEqual(prescribeSimpleTask({ ...simpleInput, exercise: "squats", variant: "bodyweight", maximum: 100 }).setTargets, [35, 35, 35, 35]);
+  assert.equal(prescribeSimpleTask({ ...simpleInput, variant: "strict", maximum: 18, history: [simpleHistory] }).total, 24);
+});
+
+test("High or unknown effort, skips and pain cannot trigger aggregate recalibration", () => {
+  const calculate = changes => prescribeSimpleTask({ ...simpleInput, history: [{ ...simpleHistory, ...changes }] });
+  assert.equal(calculate({ rpe: 9 }).total, 9);
+  assert.equal(calculate({ rpe: undefined }).total, 12);
+  assert.equal(calculate({ status: "skipped", actualTotal: undefined }).total, 12);
+  assert.equal(calculate({ phase: "after", adjusted: true }).total, 12);
+  assert.equal(calculate({ pain: true }).status, "paused");
+  assert.equal(calculate({ actualTotal: 0, status: "partial" }).status, "calibration");
+});
+
+test("Aggregate totals cannot inflate the long-set maximum or exceed the per-set cap", () => {
+  const long = prescribeSimpleTask({ ...simpleInput, role: "long", history: [{ ...simpleHistory, role: "long", setTargets: [15] }] });
+  assert.equal(long.total, 15);
+  const excessive = prescribeSimpleTask({ ...simpleInput, history: [{ ...simpleHistory, actualTotal: 99999 }] });
+  assert.equal(excessive.total, 12);
+  assert.equal(prescribeSimpleTask({ ...simpleInput, history: [{ ...simpleHistory, actualTotal: 95 }] }).total, 52);
+  assert.equal(prescribeSimpleTask({ ...simpleInput, week: 3, history: [simpleHistory] }).total, 12);
+  assert.equal(prescribeSimpleTask({ ...simpleInput, deload: true, history: [simpleHistory] }).total, 7);
 });

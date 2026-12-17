@@ -758,3 +758,104 @@ test("End-to-end Butterfly progression resumes after deload without changing his
   assert.equal(volumes[5].reference, 33);
   assert.ok(reference.pulls > 33);
 });
+
+
+test("Simple weekly preview requires no manual calibration or WOD and preserves previous records", () => {
+  const application = fixture({ crossfitDays: [1, 3, 5] });
+  const before = canonicalJSON(application);
+  const preview = previewNextAdaptiveWeek(application, { simple: true, asOf: "2026-03-09" });
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.plan.index, 1);
+  assert.equal(preview.plan.crossfitFactor, 1);
+  assert.deepEqual(tasksOf(preview, "pulls", "butterfly").find(task => task.taskId.includes("density")).setTargets, [8, 8, 8, 8]);
+  assert.deepEqual(tasksOf(preview, "pushes").find(task => task.taskId.includes("density")).setTargets, [12, 12, 12, 12]);
+  assert.deepEqual(preview.plan.adaptation.forecast, { pulls: 0, pushes: 0, squats: 0 });
+  const next = applyNextAdaptiveWeek(application, preview, "2026-03-09");
+  assert.equal(canonicalJSON(application), before);
+  assert.deepEqual(next.plans[0], application.plans[0]);
+  assert.deepEqual(next.logs, application.logs);
+  assert.deepEqual(fromRecords(exportRecords(next), { step: next.step, viewWeek: next.viewWeek, selectedDay: next.selectedDay }), next);
+});
+
+test("Simple planner uses completed aggregate profile repetitions even when WOD details are absent", () => {
+  let application = fixture({ crossfitDays: [1, 3, 5] });
+  const first = previewNextAdaptiveWeek(application, { simple: true, asOf: "2026-03-09" });
+  application = applyNextAdaptiveWeek(application, first, "2026-03-09");
+  recordWeek(application, first.plan, 6);
+  for (const day of first.plan.days) {
+    const log = application.logs[`${first.plan.index}-${day.index}`];
+    if (!log) continue;
+    delete log.crossfit;
+    delete log.taskFeedback;
+    if (day.role === "density") {
+      const task = day.tasks.find(item => item.exercise === "pulls");
+      log.actual[task.taskId] = 50;
+    }
+  }
+  const preview = previewNextAdaptiveWeek(application, { simple: true, asOf: "2026-03-16" });
+  const density = tasksOf(preview, "pulls", "butterfly").find(task => task.taskId.includes("density"));
+  assert.equal(density.target, 45);
+  assert.equal(preview.plan.maxima.pulls, 25);
+  assert.ok(tasksOf(preview, "pulls").reduce((total, task) => total + task.target, 0) <= preview.plan.adaptation.weeklyCeiling.pulls);
+  assert.equal(preview.report.review.crossfitVolumeUnknown, true);
+});
+
+test("Simple planner protects historical pain and skips expired dates", () => {
+  const application = fixture({ bands: true });
+  const day = application.plans[0].days.find(entry => entry.tasks.length);
+  application.logs[`0-${day.index}`].pain = true;
+  const preview = previewNextAdaptiveWeek(application, { simple: true, asOf: "2026-03-12" });
+  assert.equal(preview.status, "preview");
+  assert.ok(preview.plan.days.filter(entry => entry.date < "2026-03-12").every(entry => entry.tasks.length === 0));
+  assert.equal(preview.plan.days.flatMap(entry => entry.tasks).length, 0);
+  const clearance = inspectTrainingHistory(application).painEvents;
+  const returning = previewNextAdaptiveWeek(application, { simple: true, asOf: "2026-03-09", painClearance: clearance });
+  assert.ok(returning.plan.days.flatMap(entry => entry.tasks).length > 0);
+  assert.ok(returning.plan.adaptation.weeklyCeiling.pulls <= Math.floor(returning.plan.adaptation.reference.pulls * .5));
+});
+
+
+test("Simple initial week is generated from maxima with light bands and no WOD input", () => {
+  const application = initialApplication();
+  application.settings.startDate = "2026-03-02";
+  application.baseline = { pulls: 25, pushes: 35, squats: 100 };
+  application.strictPulls = 18;
+  const options = { asOf: "2026-03-02", simple: true, firstWeek: true };
+  const preview = previewNextAdaptiveWeek(application, options);
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.plan.index, 0);
+  assert.deepEqual(tasksOf(preview, "pulls", "butterfly").find(task => task.taskId.includes("density")).setTargets, [8, 8, 8, 8]);
+  assert.deepEqual(tasksOf(preview, "pushes", "bodyweight").find(task => task.taskId.includes("density")).setTargets, [12, 12, 12, 12]);
+  assert.deepEqual(tasksOf(preview, "squats", "bodyweight").find(task => task.taskId.includes("density")).setTargets, [35, 35, 35, 35]);
+  assert.ok(preview.plan.days.flatMap(day => day.tasks).filter(task => task.variant === "resisted").every(task => task.bandCode === "light"));
+  const next = applyNextAdaptiveWeek(application, preview, options.asOf);
+  assert.equal(next.plans.length, 1);
+  assert.equal(application.plans.length, 0);
+  assert.deepEqual(next.logs, {});
+});
+
+
+test("Simple resistance prescription progresses from aggregate repetitions without detailed set records", () => {
+  let application = initialApplication();
+  application.settings.startDate = "2026-03-02";
+  application.baseline = { pulls: 25, pushes: 35, squats: 100 };
+  application.strictPulls = 18;
+  const options = { simple: true, firstWeek: true, asOf: "2026-03-02" };
+  const first = previewNextAdaptiveWeek(application, options);
+  application = applyNextAdaptiveWeek(application, first, options.asOf);
+  recordWeek(application, first.plan, 6);
+  for (const day of first.plan.days) {
+    const log = application.logs[`0-${day.index}`];
+    if (!log) continue;
+    delete log.taskFeedback;
+    delete log.crossfit;
+    const band = day.tasks.find(task => task.exercise === "pushes" && task.variant === "resisted");
+    if (band) log.actual[band.taskId] = 34;
+  }
+  const next = previewNextAdaptiveWeek(application, { simple: true, asOf: "2026-03-09" });
+  const band = tasksOf(next, "pushes", "resisted")[0];
+  assert.equal(band.bandCode, "light");
+  assert.equal(band.target, 30);
+  assert.equal(band.targetRPE, 7);
+  assert.ok(band.setTargets.every(amount => amount <= 10));
+});
