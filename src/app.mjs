@@ -1,10 +1,8 @@
 import { addDays, bandOptions, clamp, dateFromISO, daysInfo, escapeHTML, exerciseInfo, exerciseKeys, formatDate, getWeekdayEntry, localISOString, makeChronologicalDays, numericValue, validISODate, weekdayIndex, weekdayName } from "./shared.mjs";
 import { createTraining } from "./training.mjs";
-import { adviseCrossfitDay } from "./adaptive-crossfit-day.mjs";
 import { previewRemainingWeek, applyRemainingWeek } from "./adaptive-replan.mjs";
 import { inspectTrainingHistory } from "./adaptive-history.mjs";
-import { previewNextAdaptiveWeek, applyNextAdaptiveWeek, adaptationReason } from "./adaptive-next-week.mjs";
-import { deloadReasonLabel, weeklyVolumeReason } from "./adaptive-weekly-volume.mjs";
+import { previewNextAdaptiveWeek, applyNextAdaptiveWeek } from "./adaptive-next-week.mjs";
 import { inspectProgressForecast, forecastStatusLabel } from "./progress-forecast.mjs";
 import { initialApplication } from "./initial.mjs";
 import { backupForExport, backupLimit, validateBackup } from "./app-data.mjs";
@@ -19,9 +17,6 @@ const backupFile = document.getElementById("backupFile");
 let toastHandle;
 let pendingConfirmation = null;
 let pendingReplan = null;
-let pendingAdaptive = null;
-let dailyPrescriptions = {};
-let dailyAdvice = [];
 
 
 let application = initialApplication();
@@ -36,7 +31,7 @@ let guestReadFailed = false;
 let guestSnapshot = null;
 let importRequest = 0;
 const {
-  bandSelection, bandName, selectedCrossfitDays, currentMaxima, maximumHistory, generateWeek,
+  bandSelection, bandName, selectedCrossfitDays, currentMaxima, maximumHistory,
   getWeekLog, summaryForWeek, estimateNextAdjustment, weekTypeLabel
 } = createTraining(() => application);
 
@@ -157,7 +152,6 @@ function showToast(message){
 function closeDialog(){
   pendingConfirmation=null;
   pendingReplan=null;
-  pendingAdaptive=null;
   dialogHost.innerHTML="";
   account?.wake();
 }
@@ -197,11 +191,6 @@ function renderBandMode(){
 function renderCrossfitPicker(){
   const chosen=selectedCrossfitDays();
   return `<div class="weekday-picker">${daysInfo.map((entry,index)=>`<label class="weekday-toggle"><input type="checkbox" name="crossfitDay" value="${index}" ${chosen.includes(index)?"checked":""}><span>${entry.short}</span></label>`).join("")}</div>`;
-}
-function refreshBandVisibility(){
-  const selected=document.querySelector('input[name="bandsMode"]:checked')?.value;
-  const advanced=document.getElementById("bandInitialSettings");
-  if(advanced)advanced.hidden=selected!=="on";
 }
 function renderIntroduction(){
   const settings=application.settings;
@@ -253,107 +242,6 @@ function renderDayChip(plan,dayInfo){
   const monthName=formatDate(dayInfo.date,{month:"short"});
   return `<button class="day-chip ${selected?"selected":""} ${completed?"complete":""} ${dayInfo.kind==="rest"?"skip":""} ${isToday?"today":""}" data-action="select-day" data-index="${dayInfo.index}" title="${dayInfo.name} · ${formatDate(dayInfo.date,{day:"numeric",month:"long",year:"numeric"})}" aria-pressed="${selected}"><span>${dayInfo.short}</span><strong>${dateFromISO(dayInfo.date).getDate()}</strong><span class="day-month">${monthName}</span><span class="day-circle"></span></button>`;
 }
-function renderCrossfitDayAssistant(plan,dayInfo){
-  if(plan.engine!=="adaptive-v2"||!dayInfo.crossfit||plan.testWeek)return "";
-  const movements=exerciseKeys.filter(exercise=>dayInfo.tasks.some(task=>task.exercise===exercise));
-  const saved=getWeekLog(plan.index,dayInfo.index);
-  const phaseFor=exercise=>dayInfo.tasks.filter(task=>task.exercise===exercise).map(task=>saved?.taskFeedback?.[task.taskId]?.dayPrescription?.phase).find(phase=>phase==="before"||phase==="after");
-  return `<section class="custom-section" aria-label="Тренировка до и после CrossFit"><h4>До и после CrossFit</h4><p class="task-note">Отметь совпадающие или нагружающие те же мышцы упражнения. После WOD заполни фактическую нагрузку CrossFit ниже и обнови рекомендации. Недельный план не меняется.</p><div class="set-feedback-grid">${movements.map(exercise=>`<label class="set-feedback-field">${exerciseInfo[exercise].short}: нагрузка в WOD<select data-wod-overlap="${exercise}"><option value="">Не выбрано</option><option value="before" ${phaseFor(exercise)==="before"?"selected":""}>Нет — до CrossFit</option><option value="after" ${phaseFor(exercise)==="after"?"selected":""}>Да — после CrossFit</option></select></label>`).join("")}</div><button type="button" class="secondary-button" data-action="advise-crossfit-day">Рассчитать рекомендации</button><div id="crossfitDayAdvice" role="status" aria-live="polite"></div><p class="light-note">Не складывай повторы двух тренировок в поле «Факт, всего». Подтверди рекомендованное задание до выполнения. Если планы или самочувствие изменились, отмени его до записи факта и пересчитай. Оно сохранится вместе с фактом; исходный недельный план не изменится. Не выполняй упражнения через боль. Сохрани итоговую запись после обеих тренировок.</p></section>`;
-}
-function showCrossfitDayAdvice(after=false){
-  const output=document.getElementById(after?"crossfitDayAdviceAfter":"crossfitDayAdvice");
-  if(!output)return;
-  const plan=application.plans[application.viewWeek];
-  const dayInfo=getWeekdayEntry(plan.days,application.selectedDay);
-  const overlap={};
-  for(const field of mainContent.querySelectorAll("[data-wod-overlap]")){
-    if(field.value)overlap[field.dataset.wodOverlap]=field.value==="after";
-  }
-  let crossfit;
-  try{crossfit=readCrossfitFeedback(dayInfo)??null;}
-  catch(failure){output.textContent=failure.message;document.querySelector("#wodState")?.closest("details")?.setAttribute("open","");return;}
-  const recorded={};
-  for(const task of dayInfo.tasks){
-    const value=mainContent.querySelector(`[data-task-actual="${task.taskId}"]`)?.value;
-    if(value!==undefined&&value!==""&&numericValue(value,0,99999)!==null&&
-      (Number(value)>0||mainContent.querySelector(`[data-task-check="${task.taskId}"]`)?.checked))recorded[task.taskId]=Number(value);
-  }
-  const advice=adviseCrossfitDay(application,{week:plan.index,day:dayInfo.index,overlap,crossfit,recorded,accepted:dailyPrescriptions});
-  if(!advice)return;
-  dailyAdvice=advice;
-  for(const other of mainContent.querySelectorAll("#crossfitDayAdvice,#crossfitDayAdviceAfter"))if(other!==output)other.textContent="";
-  const reasons={"recorded":"Результат уже введён — не пересчитываем","pain":"Боль: не выполняй движение","resistance-pain":"Боль: не выполняй движение с сопротивлением или ассистированием; отметь пропуск вручную","choose-overlap":"Укажи наличие нагрузки в WOD","await-wod":"После CrossFit заполни фактические данные WOD","unknown-wod":"Укажи повторы и локальную нагрузку CrossFit; неизвестное не считаем нулём","high-effort":"Высокое усилие — отложи профильную работу","resistance-review":"Сопротивление или ассистированная техника: требуется отдельная оценка","budget":"Доступный недельный бюджет исчерпан","reduced":"Объём уменьшен с учётом нагрузки, неопределённости и бюджета","hold":"Исходный объём в пределах бюджета"};
-  const phases={"before":"До CrossFit","after":"После CrossFit","pause":"Отложить","review":"Уточнить","recorded":"Уже записано"};
-  output.innerHTML=`<div class="custom-list">${advice.map(entry=>`<div class="custom-item"><div><strong>${exerciseInfo[entry.exercise].short} · ${phases[entry.phase]}</strong><small>${entry.setTargets.length?"Исходно "+entry.original.join(" / ")+" → "+entry.setTargets.join(" / ")+" повт. · ":""}${dailyPrescriptions[entry.taskId]&&entry.reason==="recorded"?"Задание уже принято":reasons[entry.reason]}</small></div>${["hold","reduced","budget","pain","high-effort"].includes(entry.reason)&&!dailyPrescriptions[entry.taskId]?`<button type="button" class="secondary-button small-button" data-action="confirm-day-prescription" data-task-id="${entry.taskId}">${entry.phase==="pause"?"Подтвердить пропуск":"Принять задание"}</button>`:""}</div>`).join("")}</div>`;
-}
-function updateDayPrescriptionFields(task,prescription){
-  const row=mainContent.querySelector(`[data-task-check="${task.taskId}"]`)?.closest(".task-row");
-  if(!row)return;
-  const targets=prescription.setTargets;
-  const note=row.querySelector("[data-day-prescription-note]");
-  note.textContent=prescription.phase==="pause"?"Согласованный пропуск":`Принято: ${targets.join(" / ")} повт. · ${prescription.phase==="before"?"до":"после"} CrossFit`;
-  const cancellation=row.querySelector("[data-cancel-day-prescription]");
-  if(cancellation)cancellation.hidden=false;
-  const fields=[...row.querySelectorAll("[data-task-set]")];
-  for(const [position,field] of fields.entries()){
-    field.closest("label").hidden=position>=targets.length;
-    field.disabled=position>=targets.length;
-    field.closest("label").firstChild.textContent=`Подход ${position+1} · план ${targets[position]??0}`;
-  }
-  row.querySelector("[data-task-actual]").placeholder=String(targets.reduce((total,amount)=>total+amount,0));
-}
-function confirmDayPrescription(taskId){
-  const plan=application.plans[application.viewWeek];
-  const dayInfo=getWeekdayEntry(plan.days,application.selectedDay);
-  const task=dayInfo?.tasks.find(entry=>entry.taskId===taskId);
-  const advice=dailyAdvice.find(entry=>entry.taskId===taskId);
-  if(!task||!advice||dailyPrescriptions[taskId]||!["hold","reduced","budget","pain","high-effort"].includes(advice.reason))return;
-  const row=mainContent.querySelector(`[data-task-check="${taskId}"]`)?.closest(".task-row");
-  if(!row)return;
-  if(row.querySelector("[data-task-check]").checked||row.querySelector("[data-task-actual]").value!==""||[...row.querySelectorAll("[data-task-set],[data-task-rest],[data-task-time],[data-task-effort],[data-task-continuous]")].some(field=>field.value!=="")||row.querySelector("[data-task-pain]").checked){
-    showToast("Задание нужно принять до записи результата.");return;
-  }
-  if(task.test||task.strengthBand||task.bandCode!=="off"||["assisted","resisted"].includes(task.variant)){
-    showToast("Для работы с сопротивлением требуется отдельная оценка.");return;
-  }
-  const prescription={phase:advice.phase,setTargets:[...advice.setTargets],reason:advice.reason};
-  dailyPrescriptions[taskId]=prescription;
-  draftIsDirty=true;
-  updateDayPrescriptionFields(task,prescription);
-  if(prescription.phase==="pause"){
-    row.querySelector("[data-task-check]").checked=true;
-    row.querySelector("[data-task-actual]").value="0";
-  }
-  dailyAdvice=[];
-  showCrossfitDayAdvice(Boolean(document.getElementById("wodState")?.value));
-}
-function cancelDayPrescription(taskId){
-  const plan=application.plans[application.viewWeek];
-  const dayInfo=getWeekdayEntry(plan.days,application.selectedDay);
-  const task=dayInfo?.tasks.find(entry=>entry.taskId===taskId);
-  const prescription=dailyPrescriptions[taskId];
-  const row=mainContent.querySelector(`[data-task-check="${taskId}"]`)?.closest(".task-row");
-  if(!task||!prescription||!row||getWeekLog(plan.index,dayInfo.index)?.taskFeedback?.[taskId]?.dayPrescription)return;
-  const check=row.querySelector("[data-task-check]");
-  const actual=row.querySelector("[data-task-actual]");
-  const pause=prescription.phase==="pause";
-  if((pause?actual.value!=="0":check.checked||actual.value!=="")||[...row.querySelectorAll("[data-task-set],[data-task-rest],[data-task-time],[data-task-effort],[data-task-continuous]")].some(field=>field.value!=="")||row.querySelector("[data-task-pain]").checked){
-    showToast("Нельзя отменить задание с введённым результатом.");return;
-  }
-  if(pause){check.checked=false;actual.value="";}
-  const targets=task.setTargets??Array.from({length:task.sets},()=>task.reps);
-  delete dailyPrescriptions[taskId];
-  row.querySelector("[data-day-prescription-note]").textContent="";
-  row.querySelector("[data-cancel-day-prescription]").hidden=true;
-  for(const [position,field] of [...row.querySelectorAll("[data-task-set]")].entries()){
-    field.closest("label").hidden=false;
-    field.disabled=false;
-    field.closest("label").firstChild.textContent=`Подход ${position+1} · план ${targets[position]}`;
-  }
-  actual.placeholder=String(task.target);
-  dailyAdvice=[];
-  showCrossfitDayAdvice(Boolean(document.getElementById("wodState")?.value));
-}
 function renderTrainingSession(plan,dayInfo){
   const saved=getWeekLog(plan.index,dayInfo.index);
   const tasks=dayInfo.tasks.map(task=>{
@@ -377,53 +265,6 @@ function renderTrainingSession(plan,dayInfo){
 function renderRecoverySession(plan,dayInfo){
   const saved=getWeekLog(plan.index,dayInfo.index);
   return `<div class="info-box" style="margin-top:0">20–30 минут спокойной ходьбы, лёгкой аэробной работы или мобилизации. Можно выбрать полный отдых. Не обязательно заполнять этот день нагрузкой.</div><div class="session-footer"><label class="pain-label"><input type="checkbox" id="recoveryComplete" ${saved?.saved?"checked":""}> Отметить восстановление</label><div class="session-button-row"><button type="button" class="secondary-button" data-action="save-recovery">Сохранить отметку</button></div></div>`;
-}
-function renderCrossfitFeedback(dayInfo,saved){
-  const feedback=saved?.crossfit;
-  const legacy=dayInfo.kind==="crossfit"&&saved?.saved&&!feedback;
-  const state=feedback?feedback.completed?"completed":"skipped":legacy?"completed":"";
-  const effortOptions=Array.from({length:10},(_,position)=>position+1);
-  return `<details class="task-detail" ${feedback||legacy||dayInfo.kind==="crossfit"?"open":""}><summary>Фактическая нагрузка CrossFit</summary><div class="session-controls"><div><label for="wodState">Занятие</label><select id="wodState"><option value="" ${state===""?"selected":""}>Не записано</option><option value="completed" ${state==="completed"?"selected":""}>Выполнено</option><option value="skipped" ${state==="skipped"?"selected":""}>Пропущено</option></select></div><div><label for="wodMinutes">Длительность, мин.</label><input id="wodMinutes" type="number" min="1" max="300" step="1" placeholder="Неизвестно" value="${feedback?.minutes??""}"></div></div>
-  ${dayInfo.kind==="training"?`<div class="rpe-inline"><label for="wodRPE">Общий RPE CrossFit (отдельно)</label><select id="wodRPE"><option value="">Не указан</option>${effortOptions.map(value=>`<option value="${value}" ${feedback?.rpe===value?"selected":""}>${value}/10</option>`).join("")}</select></div><label class="pain-label"><input type="checkbox" id="wodPain" ${feedback?.pain?"checked":""}> Боль на CrossFit без уточнения упражнения</label>`:""}
-  <p class="task-note">Укажи только дополнительные повторения без веса и резинок, не записанные выше или в своей тренировке. 0 — точно не было, пустое поле — неизвестно. Локальная нагрузка включает также похожие движения, работу с весом и резинками.</p>
-  ${exerciseKeys.map(exercise=>{const movement=feedback?.movements?.[exercise];return `<div class="set-feedback-grid"><label class="set-feedback-field">${exerciseInfo[exercise].short}: дополнительные повторы<input data-wod-reps="${exercise}" type="number" min="0" max="99999" step="1" placeholder="Неизвестно" value="${movement?.repetitions??""}"></label><label class="set-feedback-field">Локальная нагрузка<select data-wod-effort="${exercise}"><option value="">Неизвестно</option>${[0,...effortOptions].map(value=>`<option value="${value}" ${movement?.effort===value?"selected":""}>${value===0?"0 — отсутствует":value+"/10"}</option>`).join("")}</select></label><label class="pain-label"><input type="checkbox" data-wod-pain="${exercise}" ${movement?.pain?"checked":""}> Боль</label></div>`;}).join("")}</details>`;
-}
-function readCrossfitFeedback(dayInfo){
-  const state=document.getElementById("wodState")?.value;
-  if(!dayInfo.crossfit)return undefined;
-  if(!state){
-    const populated=[...mainContent.querySelectorAll("#wodMinutes,#wodRPE,[data-wod-reps],[data-wod-effort]")].some(field=>field.value!=="")||
-      [...mainContent.querySelectorAll("#wodPain,[data-wod-pain]")].some(field=>field.checked);
-    if(populated)throw new Error("Выбери статус CrossFit или очисти введённые данные.");
-    return undefined;
-  }
-  if(state==="skipped")return {completed:false};
-  const rpeField=document.getElementById(dayInfo.kind==="training"?"wodRPE":"crossfitRPE");
-  const rpe=numericValue(rpeField?.value,1,10);
-  if(rpe===null)throw new Error("Укажи отдельный RPE CrossFit.");
-  const feedback={completed:true,rpe,pain:Boolean(document.getElementById(dayInfo.kind==="training"?"wodPain":"crossfitPain")?.checked)};
-  const minutesField=document.getElementById("wodMinutes");
-  if(minutesField?.value!==""){
-    const minutes=numericValue(minutesField.value,1,300);
-    if(minutes===null)throw new Error("Проверь длительность CrossFit.");
-    feedback.minutes=minutes;
-  }
-  const movements={};
-  for(const exercise of exerciseKeys){
-    const repsField=mainContent.querySelector(`[data-wod-reps="${exercise}"]`);
-    const effortField=mainContent.querySelector(`[data-wod-effort="${exercise}"]`);
-    const movement={};
-    if(repsField?.value!==""){
-      const repetitions=numericValue(repsField.value,0,99999);
-      if(repetitions===null)throw new Error("Проверь число повторений CrossFit.");
-      movement.repetitions=repetitions;
-    }
-    if(effortField?.value!=="")movement.effort=Number(effortField.value);
-    if(mainContent.querySelector(`[data-wod-pain="${exercise}"]`)?.checked)movement.pain=true;
-    if(Object.keys(movement).length)movements[exercise]=movement;
-  }
-  if(Object.keys(movements).length)feedback.movements=movements;
-  return feedback;
 }
 function renderCrossfitSession(){
   return '<div class="info-box" style="margin-top:0">Сегодня CrossFit без дополнительной профильной тренировки. Заполнять результаты WOD не нужно.</div>';
@@ -531,11 +372,9 @@ function renderDashboard(){
 }
 function renderApplication(){
   draftIsDirty = false;
-  dailyAdvice = [];
-  dailyPrescriptions = {};
   renderNavigation();
   mainContent.innerHTML=application.step===0?renderIntroduction():application.step===1?renderGoalSettings():application.step===2?renderBaselineSettings():renderDashboard();
-  if(application.step===1){updateDatePreview();refreshBandVisibility();}
+  if(application.step===1){updateDatePreview();}
   if (!syncSession && guestReadFailed) {
     mainContent.insertAdjacentHTML("beforeend", '<div class="toolbar"><button class="ghost-button small-button" data-action="export-backup">Скачать исходное сохранение</button><button class="ghost-button small-button" data-action="import-backup">Восстановить из JSON</button></div>');
   }
@@ -706,19 +545,6 @@ async function saveRecovery(){
   if (!await persistApplication()) return;
   renderApplication();showToast(checked?"День восстановления отмечен.":"Отметка восстановления снята.");
 }
-async function saveCrossfit(){
-  const plan=application.plans[application.viewWeek];
-  const entry=getWeekdayEntry(plan.days,application.selectedDay);
-  if(!entry||entry.kind!=="crossfit")return;
-  const complete=Boolean(document.getElementById("crossfitComplete")?.checked);
-  const state=document.getElementById("wodState");
-  if(state.value==="")state.value=complete?"completed":"skipped";
-  let crossfit;
-  try{crossfit=readCrossfitFeedback(entry);}catch(failure){showToast(failure.message);return;}
-  application.logs[`${plan.index}-${entry.index}`]={saved:crossfit.completed,checks:{},actual:{},crossfit,...(crossfit.completed?{exertion:crossfit.rpe,pain:crossfit.pain}:{}),updatedAt:new Date().toISOString()};
-  if (!await persistApplication()) return;
-  renderApplication();showToast("CrossFit учтён при планировании следующей недели.");
-}
 function customDayKey(){return `${application.viewWeek}-${application.selectedDay}`;}
 function renderCustomDialog(entryId=null){
   const plan=application.plans[application.viewWeek];
@@ -807,76 +633,6 @@ async function confirmReplan(){
   closeDialog();
   renderApplication();
   showToast("Будущие задания обновлены. История сохранена.");
-}
-function openAdaptiveDialog(){
-  if(draftIsDirty){showToast("Сначала сохрани редактируемую тренировку.");return;}
-  if(syncSession&&syncSession.status().type!=="synced"){showToast("Сначала дождись синхронизации аккаунта.");return;}
-  if(!application.plans.length||application.plans.length>=64){showToast("Лимит 64 недель. Экспортируй историю и начни новый цикл.");return;}
-  const previous=application.plans.at(-1);
-  const report=inspectTrainingHistory(application);
-  const previousConfig=previous.adaptation;
-  const bands=exerciseKeys.filter(exercise=>exercise!=="pulls"&&application.settings.bandsEnabled&&application.settings.bands[exercise]!=="off");
-  pendingAdaptive=null;
-  dialogHost.innerHTML=`<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">ENGINE 2.1</div><h2 id="dialogTitle">Неделя ${report.week+1}: адаптивная нагрузка</h2><p>История и уже созданные недели останутся без изменений. Проверь максимумы: ${exerciseKeys.map(exercise=>report.maxima[exercise]).join(" / ")}. Строгие подтягивания: ${report.technique==="strict"?report.maxima.pulls:report.strictPulls}.</p><form id="adaptiveForm" novalidate><p id="adaptiveValidation" class="subtle-alert" role="alert" hidden></p><p>Движок рассчитывает недельный лимит автоматически на основе подтверждённого ориентира, истории и готовности. Проверь исходный ориентир только при калибровке или если он изменился.</p><label class="pain-label"><input id="adaptiveAutomaticVolume" type="checkbox" checked> Автоматический расчёт объёма</label>${exerciseKeys.map(exercise=>{
-    const suggestion=report.exposures[exercise][0]?.combinedComparableTotal;
-    const knownWod=!report.workload.movements[exercise].unknownVolume;
-    const events=report.painEvents[exercise];
-    const cleared=events.length&&JSON.stringify(previousConfig?.painClearance?.[exercise])===JSON.stringify(events);
-    return `<div class="custom-section"><h4>${exerciseInfo[exercise].short}</h4><div class="set-feedback-grid"><label class="set-feedback-field">Исходный недельный ориентир<input data-adaptive-reference="${exercise}" type="number" min="0" max="999999" step="1" value="${previousConfig?.reference?.[exercise]??suggestion??""}" placeholder="Подтверди"></label><label class="set-feedback-field">Прогноз дополнительных повторений<input data-adaptive-forecast="${exercise}" type="number" min="0" max="999999" step="1" value="${report.crossfitSessions===0?"":knownWod?report.workload.movements[exercise].additionalCrossfitReps:previousConfig?.forecast?.[exercise]??""}" placeholder="0 — точно не будет"></label><label class="set-feedback-field">Готовность<select data-adaptive-readiness="${exercise}"><option value="">Выбери</option><option value="1">Обычная</option><option value="0.9">Умеренная усталость</option><option value="0.75">Сильная усталость</option><option value="0.5">Нужно восстановление</option></select></label><label class="set-feedback-field">Цель темпа, повт./мин (необязательно)<input data-adaptive-cadence="${exercise}" type="number" min="1" max="300" step="1" value="${previousConfig?.cadenceGoals?.[exercise]??""}" placeholder="Без цели темпа"></label>${bands.includes(exercise)?`<label class="set-feedback-field">Переносимый объём с резинкой: ${escapeHTML(bandName(exercise,application.settings.bands[exercise]))}<input data-adaptive-band="${exercise}" type="number" min="0" max="9999" step="1" placeholder="0 — отложить резинку"></label>`:""}</div>${events.length?`<label class="pain-label"><input type="checkbox" data-adaptive-clearance="${exercise}" ${cleared?"checked":""}> ${events.length} отметок о боли. Подтверждаю, что эти симптомы разрешились, движение безболезненно и возвращение к нему допустимо. При сомнениях оставь движение на паузе.</label>`:""}</div>`;}).join("")}<p class="light-note">Прогноз включает дополнительные повторения WOD и собственных тренировок сверх профильного плана. Для подтягиваний общий лимит считает фактические повторения всех техник без коэффициентов эквивалентности. При цели Butterfly или Kipping прогрессия учитывает объёмы строгих и целевых подходов раздельно. Объём резинки — отдельный доступный бюджет на выбранном сопротивлении после другой нагрузки. Уточни максимумы отдельно, если они изменились.</p><label class="pain-label"><input id="adaptiveDeload" type="checkbox"> Запланировать разгрузочную неделю</label><label class="pain-label"><input id="adaptiveAcknowledged" type="checkbox"> Подтверждаю максимумы, объёмы, прогноз и самочувствие.</label><div class="form-actions"><button type="button" class="ghost-button" data-action="close-dialog">Отмена</button><button type="button" class="primary-button" data-action="preview-adaptive">Предпросмотр</button></div></form></div></div>`;
-}
-function showAdaptivePreview(){
-  const form=document.getElementById("adaptiveForm");
-  if(!form)return;
-  const warning=document.getElementById("adaptiveValidation");
-  const invalid=(message,field)=>{warning.textContent=message;warning.hidden=false;if(field){field.setAttribute("aria-invalid","true");field.focus();}else warning.scrollIntoView({block:"nearest"});showToast(message);};
-  warning.hidden=true;
-  for(const field of form.querySelectorAll("[aria-invalid]"))field.removeAttribute("aria-invalid");
-  if(!document.getElementById("adaptiveAcknowledged")?.checked){invalid("Подтверди исходные данные.",document.getElementById("adaptiveAcknowledged"));return;}
-  const report=inspectTrainingHistory(application);
-  const reference={},forecast={},readiness={},bandReference={},cadenceGoals={},painClearance={};
-  for(const exercise of exerciseKeys){
-    const volume=form.querySelector(`[data-adaptive-reference="${exercise}"]`).value;
-    const external=form.querySelector(`[data-adaptive-forecast="${exercise}"]`).value;
-    const ready=form.querySelector(`[data-adaptive-readiness="${exercise}"]`).value;
-    const cadence=form.querySelector(`[data-adaptive-cadence="${exercise}"]`).value;
-    const bandField=form.querySelector(`[data-adaptive-band="${exercise}"]`);
-    const label=exerciseInfo[exercise].short;
-    const checks=[
-      [volume===""||numericValue(volume,0,999999)===null,"Укажи переносимый недельный объём",form.querySelector(`[data-adaptive-reference="${exercise}"]`)],
-      [external===""||numericValue(external,0,999999)===null,"Укажи прогноз дополнительных повторений (0 — только если их точно не будет)",form.querySelector(`[data-adaptive-forecast="${exercise}"]`)],
-      [ready==="","Выбери готовность",form.querySelector(`[data-adaptive-readiness="${exercise}"]`)],
-      [cadence!==""&&numericValue(cadence,1,300)===null,"Проверь цель темпа",form.querySelector(`[data-adaptive-cadence="${exercise}"]`)],
-      [bandField&&(bandField.value===""||numericValue(bandField.value,0,9999)===null),"Укажи отдельный объём с резинкой",bandField]
-    ];
-    const problem=checks.find(entry=>entry[0]);
-    if(problem){invalid(label+": "+problem[1],problem[2]);return;}
-    reference[exercise]=Number(volume);forecast[exercise]=Number(external);readiness[exercise]=Number(ready);
-    if(cadence!=="")cadenceGoals[exercise]=Number(cadence);
-    if(bandField)bandReference[exercise]=Number(bandField.value);
-    if(form.querySelector(`[data-adaptive-clearance="${exercise}"]`)?.checked)painClearance[exercise]=report.painEvents[exercise];
-  }
-  let preview;
-  try{preview=previewNextAdaptiveWeek(application,{asOf:localISOString(new Date()),reference,forecast,readiness,bandReference,cadenceGoals,painClearance,
-    deloadRequested:document.getElementById("adaptiveDeload").checked,automaticVolume:document.getElementById("adaptiveAutomaticVolume").checked});}
-  catch(failure){console.error(failure);invalid("Не удалось рассчитать план. Проверь исходные данные.");return;}
-  if(preview.status!=="preview"){invalid("Недостаточно данных для расчёта.");return;}
-  pendingAdaptive=preview;
-  const planned=preview.proposal.tasks.map(task=>`<div class="custom-item"><div><strong>${escapeHTML(formatDate(task.date))} · ${exerciseInfo[task.exercise].short}${task.variant==="resisted"?" · "+escapeHTML(bandName(task.exercise,task.bandCode)):""}</strong><small>${task.status==="planned"?task.setTargets.join(" / ")+" повт. · RPE "+task.targetRPE+(task.restSeconds?" · отдых "+task.restSeconds+" сек.":"")+(task.targetCadence?" · "+task.targetCadence+" повт./мин":""):escapeHTML(adaptationReason(task.reason))} · ${escapeHTML(adaptationReason(task.reason))}</small></div></div>`).join("");
-  const budgets=exerciseKeys.map(exercise=>{const ceiling=preview.plan.adaptation.weeklyCeiling?.[exercise]??(reference[exercise]===0?0:Math.max(reference[exercise]+1,Math.floor(reference[exercise]*1.1+1e-8)));const total=preview.proposal.tasks.filter(task=>task.exercise===exercise&&task.variant!=="resisted").reduce((sum,task)=>sum+task.total,0);
-    const resisted=preview.proposal.tasks.filter(task=>task.exercise===exercise&&task.variant==="resisted").reduce((sum,task)=>sum+task.total,0);
-    return `<div class="mini-stat"><span>${exerciseInfo[exercise].short}: без резинок / прогноз${resisted?" / резинка":""}</span><strong>${total} / ${forecast[exercise]}${resisted?" / "+resisted:""}</strong></div>${preview.volume?`<p class="light-note">Недельный лимит: ${ceiling} · ${escapeHTML(weeklyVolumeReason(preview.volume[exercise].reason))}. Исходный ориентир: ${preview.volume[exercise].baseline}.</p>`:""}${forecast[exercise]>ceiling?'<p class="light-note">Дополнительная нагрузка превышает недельный ориентир. Профильная работа без резинок отложена; пересмотри прогноз.</p>':""}`;}).join("");
-  dialogHost.innerHTML=`<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">ПРЕДПРОСМОТР ENGINE 2.1</div><h2 id="dialogTitle">Неделя ${preview.plan.weekNumber}</h2><p>${preview.plan.deloadWeek?escapeHTML(deloadReasonLabel(preview.deloadAssessment?.reason))+". ":""}Предыдущие недели останутся неизменными. Прошедшие даты не заполняются задним числом.</p>${budgets}<div class="custom-list">${planned}</div><div class="form-actions"><button type="button" class="ghost-button" data-action="close-dialog">Отмена</button><button type="button" class="primary-button" data-action="apply-adaptive">Создать неделю</button></div></div></div>`;
-}
-async function confirmAdaptiveWeek(){
-  const preview=pendingAdaptive;
-  if(!preview)return;
-  if(draftIsDirty||syncSession&&syncSession.status().type!=="synced"){closeDialog();showToast("Данные изменились или ещё синхронизируются. Повтори расчёт.");return;}
-  try{application=applyNextAdaptiveWeek(application,preview,localISOString(new Date()));}
-  catch(failure){closeDialog();showToast(failure.message);return;}
-  if(!await persistApplication({requireCurrent:true})){closeDialog();return;}
-  closeDialog();renderApplication();
-  window.scrollTo({top:0,behavior:"smooth"});
-  showToast("Неделя Engine 2.1 создана. История сохранена.");
 }
 async function generateNextWeek(keepPainPaused=false){
   if(draftIsDirty){showToast("Сначала сохрани редактируемую тренировку.");return;}
@@ -1031,12 +787,7 @@ async function handleAction(button){
   }
   if(action==="previous-week"){application.viewWeek=Math.max(0,application.viewWeek-1);application.selectedDay=weekdayIndex(application.plans[application.viewWeek].startDate);if (await persistApplication()) renderApplication();return;}
   if(action==="next-view-week"){application.viewWeek=Math.min(application.plans.length-1,application.viewWeek+1);application.selectedDay=weekdayIndex(application.plans[application.viewWeek].startDate);if (await persistApplication()) renderApplication();return;}
-  if(action==="confirm-day-prescription"){return confirmDayPrescription(button.dataset.taskId);}
-  if(action==="cancel-day-prescription"){return cancelDayPrescription(button.dataset.taskId);}
-  if(action==="advise-crossfit-day"){return showCrossfitDayAdvice();}
-  if(action==="advise-crossfit-day-after"){return showCrossfitDayAdvice(true);}
   if(action==="save-session"){return saveTrainingSession();}
-  if(action==="save-crossfit"){return saveCrossfit();}
   if(action==="add-custom"){renderCustomDialog();return;}
   if(action==="edit-custom"){renderCustomDialog(button.dataset.customId);return;}
   if(action==="save-custom"){return saveCustomExercise();}
@@ -1044,9 +795,6 @@ async function handleAction(button){
   if(action==="save-recovery"){return saveRecovery();}
   if(action==="generate-next"){return generateNextWeek();}
   if(action==="simple-week-pause"){closeDialog();return generateNextWeek(true);}
-  if(action==="activate-adaptive"){return generateNextWeek();}
-  if(action==="preview-adaptive"){return showAdaptivePreview();}
-  if(action==="apply-adaptive"){return confirmAdaptiveWeek();}
   if(action==="replan-week"){return openReplanDialog();}
   if(action==="preview-replan"){return showReplanPreview();}
   if(action==="apply-replan"){return confirmReplan();}
@@ -1090,14 +838,7 @@ document.addEventListener("keydown",event=>{
 });
 document.addEventListener("input",event=>{
   if (mainContent.contains(event.target) && event.target.matches("input, select, textarea")) draftIsDirty = true;
-  if(event.target.matches("[data-task-set]")){
-    const taskId=event.target.dataset.taskSet;
-    const fields=[...mainContent.querySelectorAll(`[data-task-set="${taskId}"]:not(:disabled)`)];
-    const totalField=mainContent.querySelector(`[data-task-actual="${taskId}"]`);
-    if(totalField&&fields.every(field=>field.value.trim()!==""&&numericValue(field.value,0,9999)!==null))totalField.value=String(fields.reduce((total,field)=>total+Number(field.value),0));
-  }
   if(event.target.id==="goalStartDate"||event.target.name==="crossfitDay")updateDatePreview();
-  if(event.target.name==="bandsMode")refreshBandVisibility();
   if(event.target.id==="customExercise"){const field=document.getElementById("customOtherWrap");if(field)field.hidden=event.target.value!=="other";}
   if(event.target.closest("#goalForm, #baselineForm, #maximaForm")){
     event.target.removeAttribute("aria-invalid");
@@ -1106,29 +847,9 @@ document.addEventListener("input",event=>{
     if(warning){warning.hidden=true;warning.textContent="";}
   }
 });
-function invalidateCrossfitAdvice(event){
-  if(!mainContent.contains(event.target)||!event.target.matches("input, select, textarea"))return;
-  dailyAdvice=[];
-  for(const id of ["crossfitDayAdvice","crossfitDayAdviceAfter"]){
-    const output=document.getElementById(id);
-    if(output?.childElementCount)output.textContent="Данные изменились. Обнови рекомендации перед выполнением.";
-  }
-}
-document.addEventListener("input",invalidateCrossfitAdvice);
-document.addEventListener("change",invalidateCrossfitAdvice);
 document.addEventListener("change",event=>{
   if (mainContent.contains(event.target) && event.target.matches("input, select, textarea")) draftIsDirty = true;
   if(event.target.id==="goalStartDate")updateDatePreview();
-  if(event.target.id==="crossfitComplete"&&document.getElementById("wodState"))document.getElementById("wodState").value=event.target.checked?"completed":"skipped";
-  if(event.target.id==="wodState"&&document.getElementById("crossfitComplete"))document.getElementById("crossfitComplete").checked=event.target.value==="completed";
-  if(event.target.matches("[data-task-check]")&&event.target.checked){
-    const taskId=event.target.dataset.taskCheck;
-    const input=mainContent.querySelector(`[data-task-actual="${taskId}"]`);
-    const plan=application.plans[application.viewWeek];
-    const task=getWeekdayEntry(plan.days,application.selectedDay)?.tasks.find(entry=>entry.taskId===taskId);
-    if(!task)return;
-    // Actual repetitions are always entered explicitly.
-  }
 });
 backupFile.addEventListener("change",event=>{
   void importBackup(event.target.files[0]);
