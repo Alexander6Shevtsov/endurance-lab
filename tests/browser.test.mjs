@@ -281,7 +281,7 @@ test("Локальная программа, тренировки, JSON, моб�
 
   await action(page, "reset-all").click();
   await action(page, "confirm-pending").click();
-  await page.getByRole("heading", { name: /Больше повторений/ }).waitFor();
+  await page.getByRole("heading", { name: /Нужно больше повторений/ }).waitFor();
   await page.locator("#backupFile").setInputFiles({
     name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(exported))
   });
@@ -710,7 +710,7 @@ test("Запоздалая пакетная запись не меняет оп�
   await until(second, "#sessionNotes", "Результат активной программы");
   await action(first, "reset-all").click();
   await action(first, "confirm-pending").click();
-  await second.getByRole("heading", { name: /Больше повторений/ }).waitFor();
+  await second.getByRole("heading", { name: /Нужно больше повторений/ }).waitFor();
   await first.locator("#backupFile").setInputFiles({ name: "restore.json", mimeType: "application/json", buffer: archive });
   await action(first, "confirm-pending").click();
   await second.locator(".day-chip").first().waitFor();
