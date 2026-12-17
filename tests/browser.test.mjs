@@ -657,6 +657,7 @@ test("Две вкладки локального режима не переза�
   await second.locator("#sessionNotes").waitFor();
   await saveResult(first, "Первая запись");
   await second.locator("[data-task-check]").first().check();
+  await second.locator("[data-task-actual]").first().fill("17");
   await second.locator("#sessionExertion").selectOption("7");
   await second.locator("#sessionNotes").fill("Несохранённая копия");
   await action(second, "save-session").click();
