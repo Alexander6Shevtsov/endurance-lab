@@ -270,6 +270,8 @@ test("Aggregate totals cannot inflate the long-set maximum or exceed the per-set
   const long = prescribeSimpleTask({ ...simpleInput, role: "long", history: [{ ...simpleHistory, role: "long", setTargets: [15] }] });
   assert.equal(long.total, 15);
   const excessive = prescribeSimpleTask({ ...simpleInput, history: [{ ...simpleHistory, actualTotal: 99999 }] });
-  assert.equal(excessive.total, 52);
+  assert.equal(excessive.total, 12);
+  assert.equal(prescribeSimpleTask({ ...simpleInput, history: [{ ...simpleHistory, actualTotal: 95 }] }).total, 52);
+  assert.equal(prescribeSimpleTask({ ...simpleInput, week: 3, history: [simpleHistory] }).total, 12);
   assert.equal(prescribeSimpleTask({ ...simpleInput, deload: true, history: [simpleHistory] }).total, 7);
 });
