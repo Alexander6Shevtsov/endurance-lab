@@ -1,6 +1,6 @@
 import { canonicalJSON, exportRecords, validateBackup } from "./app-data.mjs";
 import { inspectTrainingHistory } from "./adaptive-history.mjs";
-import { prescribeWeek } from "./adaptive-training.mjs";
+import { prescribeWeek, prescribeSimpleTask } from "./adaptive-training.mjs";
 import { assessWorkload } from "./adaptive-workload.mjs";
 import { assessDeload, deloadReasonLabel, estimateWeeklyVolume } from "./adaptive-weekly-volume.mjs";
 import { createTraining } from "./training.mjs";
@@ -12,7 +12,7 @@ const techniques = { strict: "Строгие", kipping: "Kipping", butterfly: "B
 const reasonLabels = {
   "pain-review": "Боль: движение приостановлено", "maximum-unknown-or-too-low": "Уточни максимум",
   "weekly-volume-cap": "Лимит недельного объёма", "initial-calibration": "Калибровка по максимуму",
-  "two-easy-exposures": "Два лёгких выполнения", "reduced-readiness": "Снижение: восстановление или недостаток подтверждённых данных",
+  "two-easy-exposures": "Два лёгких выполнения", "observed-volume-recalibration": "Корректировка по фактическим повторениям", "reduced-readiness": "Снижение: восстановление или недостаток подтверждённых данных",
   "underperformance-or-high-effort": "Высокое усилие или недобор", "hold": "Закрепление нагрузки", "hold-after-adjustment": "Облегчённое задание выполнено: базовый объём сохранён",
   "deload": "Разгрузка", "deload-with-fatigue": "Разгрузка и усталость",
   "skip-no-progression": "После пропуска", "return-after-gap": "Возвращение после перерыва",
@@ -106,6 +106,7 @@ function makeTask(prescription) {
 }
 
 export function previewNextAdaptiveWeek(source, options = {}) {
+  if (options.simple === true) return previewSimpleWeek(source, options);
   const application = validateBackup(source);
   const { asOf, reference = {}, forecast = {}, readiness = {}, bandReference = {}, cadenceGoals = {}, painClearance = {}, deloadRequested = false, automaticVolume } = options;
   if (automaticVolume !== undefined && typeof automaticVolume !== "boolean") throw new RangeError("Invalid weekly volume policy");
@@ -215,4 +216,140 @@ export function applyNextAdaptiveWeek(source, preview, asOf) {
   if (next.status !== "preview" || canonicalJSON(next.plan) !== canonicalJSON(preview.plan) ||
       canonicalJSON(next.candidate.plans) !== canonicalJSON(preview.candidate?.plans)) throw new Error("Предпросмотр больше не актуален.");
   return next.candidate;
+}
+
+
+function capSimpleTasks(tasks, ceiling) {
+  const planned = tasks.filter(task => task.status === "planned" && task.variant !== "resisted");
+  const requested = sum(planned.map(task => task.total));
+  if (requested <= ceiling) return;
+  const shares = planned.map((task, position) => ({
+    task, position, amount: Math.floor(task.total * ceiling / requested),
+    remainder: (task.total * ceiling) % requested
+  }));
+  let remaining = ceiling - sum(shares.map(share => share.amount));
+  for (const share of [...shares].sort((first, second) => second.remainder - first.remainder || first.position - second.position)) {
+    if (remaining <= 0) break;
+    share.amount++;
+    remaining--;
+  }
+  for (const { task, amount } of shares) {
+    Object.assign(task, { total: amount, setTargets: distribute(amount, task.setTargets.length),
+      status: amount ? "planned" : "deferred", reason: "weekly-volume-cap" });
+  }
+}
+
+// Profile repetitions are a distinct training exposure. Unrecorded WOD is not
+// assumed to be zero physiological load or used as evidence of recovery.
+export function previewSimpleWeek(source, options = {}) {
+  const application = validateBackup(source);
+  const { asOf, painClearance = {}, deloadRequested = false } = options;
+  if (!validISODate(asOf)) throw new RangeError("Invalid local date");
+  if (!application.plans.length || application.plans.length >= 64) return { status: "unavailable" };
+  const report = inspectTrainingHistory(application);
+  const previous = application.plans.at(-1);
+  const weekFinished = previous.days.at(-1).date < asOf;
+  const cleared = {};
+  const clearance = {};
+  for (const exercise of exerciseKeys) {
+    const events = report.painEvents[exercise];
+    if (events.length && sameEvents(events, painClearance[exercise] ?? previous.adaptation?.painClearance?.[exercise])) {
+      cleared[exercise] = true;
+      clearance[exercise] = events;
+    }
+  }
+  const history = report.adaptationHistory.filter(row => row.engine === engine || row.pain);
+  const roles = report.crossfitSessions >= 4 ? ["strength", "long"] : ["strength", "density", "long"];
+  const bands = exerciseKeys.filter(exercise => bandExercise(application, exercise));
+  const readiness = Object.fromEntries(exerciseKeys.map(exercise => [exercise, 1]));
+  const profileReport = { ...report, crossfit: [], additional: report.additional };
+  const assessment = assessDeload({ report: profileReport, readiness, requested: deloadRequested,
+    scheduled: report.week % 16 === 3 || report.week % 16 === 11,
+    completedWorkWeeks: weekFinished && application.plans.length >= 2 &&
+      application.plans.slice(-2).every(plan => !plan.testWeek && !plan.deloadWeek) });
+  const deload = assessment.deload;
+  const tasks = [];
+  const reference = {};
+  const weeklyCeiling = {};
+  const forecast = {};
+  const bandReference = {};
+  for (const exercise of exerciseKeys) {
+    const paused = report.painMovements.includes(exercise) && !cleared[exercise];
+    const returning = cleared[exercise] && !sameEvents(previous.adaptation?.painClearance?.[exercise], clearance[exercise]);
+    const recent = history.filter(row => row.exercise === exercise && row.week === report.week - 1 && row.weekType === "work");
+    const hard = recent.some(row => row.status === "partial" || row.rpe >= 9);
+    const unknown = recent.some(row => row.status === "unknown" || row.status === "skipped" ||
+      !Number.isInteger(row.rpe));
+    const incomplete = !weekFinished || unknown || hard;
+    const movementHistory = incomplete ? history.map(row => row.exercise === exercise && row.week === report.week - 1
+      ? { ...row, rpe: row.rpe >= 9 ? row.rpe : undefined } : row) : history;
+    const movement = roles.filter(role => role !== "strength" || !bands.includes(exercise)).map(role => {
+      const variant = exercise === "pulls" ? role === "strength" ? "strict" : report.technique : "bodyweight";
+      const maximum = exercise === "pulls" && variant === "strict" && report.technique !== "strict"
+        ? report.strictPulls : report.maxima[exercise];
+      return prescribeSimpleTask({ exercise, variant, role, maximum, week: report.week,
+        history: movementHistory, deload, painCleared: cleared[exercise] === true });
+    });
+    const requested = sum(movement.map(task => task.total));
+    const previousTasks = previous.days.flatMap(day => day.tasks).filter(task =>
+      task.exercise === exercise && !task.test && !task.strengthBand && task.bandCode === "off");
+    const previousPlanned = sum(previousTasks.map(task => task.target));
+    const comparableWeek = weekFinished && recent.length > 0 && recent.every(row =>
+      row.status === "completed" && Number.isSafeInteger(row.actualTotal) && row.actualTotal >= 0 &&
+      Number.isInteger(row.rpe) && !row.pain && !row.adjusted && row.phase !== "after" &&
+      row.actualTotal <= (exercise === "pulls" && row.variant === "strict" && report.technique !== "strict"
+        ? report.strictPulls : report.maxima[exercise]) * row.setTargets.length);
+    const observed = comparableWeek ? sum(recent.map(row => row.actualTotal)) : 0;
+    const priorReference = previous.adaptation?.reference?.[exercise];
+    const initial = previous.engine ? priorReference ?? previousPlanned : requested;
+    // A recorded exposure can correct a stale planned ceiling, but growth beyond
+    // that exposure is bounded. Missing records never establish a zero capacity.
+    const referenceValue = comparableWeek ? Math.max(1, Math.floor(observed * 1.1 + 1e-8)) : initial;
+    reference[exercise] = Math.min(999999, Math.max(0, referenceValue));
+    const customReps = sum(report.additional.filter(row => row.week === report.week - 1 &&
+      row.exercise === exercise && row.bandCode === "off").map(row => row.repetitions));
+    const factor = paused ? 0 : returning ? .5 : hard ? .8 : 1;
+    const ceiling = Math.max(0, Math.min(requested, Math.floor(reference[exercise] * factor), reference[exercise] - customReps));
+    weeklyCeiling[exercise] = ceiling;
+    forecast[exercise] = 0;
+    capSimpleTasks(movement, ceiling);
+    tasks.push(...movement);
+    if (bands.includes(exercise)) {
+      bandReference[exercise] = exercise === "pushes" ? 30 : 36;
+      tasks.push(bandPrescription({ exercise, application, report, reference: bandReference[exercise],
+        readiness: paused ? .5 : returning ? .5 : hard ? .8 : 1, allowProgress: !incomplete && !returning,
+        deload, paused }));
+    }
+  }
+  const calendar = createTraining(() => application).generateWeek(report.week, 1, "План по фактическим результатам", report.maxima);
+  const slots = calendar.days.filter(day => day.role).sort((first, second) => first.date.localeCompare(second.date));
+  const chosen = roles.length === 2 && slots.length === 3 ? [slots[0], slots[2]] : slots;
+  for (const day of calendar.days) {
+    day.tasks = [];
+    day.role = null;
+    day.kind = day.crossfit ? "crossfit" : day.index === 6 || day.index === 2 ? "rest" : "recovery";
+  }
+  for (const [position, role] of roles.entries()) {
+    const day = chosen[position];
+    if (!day) throw new Error("Missing calendar slot");
+    const session = tasks.filter(task => task.role === role);
+    for (const task of session) {
+      task.date = day.date;
+      if (day.date < asOf && task.status === "planned") Object.assign(task, { status: "deferred", reason: "expired-date", setTargets: [], total: 0 });
+    }
+    day.tasks = session.filter(task => task.status === "planned").map(makeTask);
+    if (day.tasks.length) { day.role = role; day.kind = "training"; }
+  }
+  const plan = { ...calendar, engine, testWeek: false, deloadWeek: deload, crossfitFactor: 1,
+    rationale: "Нагрузка по текущим максимумам, профильным повторениям и RPE." + (deload ? " " + deloadReasonLabel(assessment.reason) : ""),
+    adaptation: { reference, weeklyCeiling, forecast, readiness, bandReference, cadenceGoals: {}, painClearance: clearance } };
+  const candidate = structuredClone(application);
+  candidate.plans.push(plan);
+  candidate.viewWeek = plan.index;
+  candidate.selectedDay = weekdayIndex(plan.startDate);
+  candidate.step = 3;
+  const validated = validateBackup(candidate);
+  return { status: "preview", options: structuredClone({ ...options, simple: true }), signature: sourceSignature(application),
+    asOf, report, proposal: { roles, tasks, week: report.week, deload }, candidate: validated,
+    plan: validated.plans.at(-1), deloadAssessment: assessment };
 }
