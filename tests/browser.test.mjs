@@ -1406,7 +1406,7 @@ test("Remaining-week preview is read only until confirmation and preserves recor
 });
 
 
-test("Adaptive activation creates a new week after explicit calibration and syncs without changing historical records", { timeout: 75000 }, async () => {
+test("Automatic next-week planning needs only confirmation and syncs without changing historical records", { timeout: 75000 }, async () => {
   const first = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
   const peer = await browser.newContext({ serviceWorkers: "block" });
   try {
@@ -1449,26 +1449,12 @@ test("Adaptive activation creates a new week after explicit calibration and sync
     assert.deepEqual(await getRecords(), before);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.locator("details.history-collapse > summary").click();
-    await action(page, "activate-adaptive").click();
-    for (const exercise of ["pulls", "pushes", "squats"]) {
-      await page.locator(`[data-adaptive-reference="${exercise}"]`).fill("150");
-      await page.locator(`[data-adaptive-forecast="${exercise}"]`).fill("0");
-      await page.locator(`[data-adaptive-readiness="${exercise}"]`).selectOption("1");
-      const band = page.locator(`[data-adaptive-band="${exercise}"]`);
-      if (await band.count()) await band.fill("30");
-    }
-    await page.locator("#adaptiveAcknowledged").check();
-    await page.locator('[data-adaptive-forecast="pushes"]').fill("");
-    await action(page, "preview-adaptive").click();
-    await page.locator("#adaptiveValidation").waitFor();
-    assert.equal(await page.locator('[data-adaptive-forecast="pushes"]').getAttribute("aria-invalid"), "true");
-    assert.ok((await page.locator("#adaptiveValidation").textContent()).includes("прогноз дополнительных повторений"));
-    await page.locator('[data-adaptive-forecast="pushes"]').fill("0");
-    await action(page, "preview-adaptive").click();
-    await action(page, "apply-adaptive").waitFor();
+    await action(page, "generate-next").click();
+    await action(page, "confirm-pending").waitFor();
+    assert.equal(await page.locator("#adaptiveForm").count(), 0);
     assert.deepEqual(await getRecords(), before);
-    await action(page, "apply-adaptive").click();
-    await action(page, "activate-adaptive").waitFor({ state: "detached" });
+    await action(page, "confirm-pending").click();
+    await page.getByText(/НЕДЕЛЯ 02/).first().waitFor();
     await until(page, "#syncStatus", "synced");
     const after = await getRecords();
     assert.equal(after.plans.length, 2);
@@ -1482,18 +1468,8 @@ test("Adaptive activation creates a new week after explicit calibration and sync
     await second.getByText("Engine 2.1", { exact: true }).waitFor();
     assert.equal(await action(second, "next-view-week").isDisabled(), true);
     await action(second, "generate-next").click();
-    await second.locator("#adaptiveForm").waitFor();
-    assert.equal(await second.locator('[data-adaptive-reference="pulls"]').inputValue(), "150");
-    for (const exercise of ["pulls", "pushes", "squats"]) {
-      await second.locator(`[data-adaptive-forecast="${exercise}"]`).fill("0");
-      await second.locator(`[data-adaptive-readiness="${exercise}"]`).selectOption("1");
-      const bandField = second.locator(`[data-adaptive-band="${exercise}"]`);
-      if (await bandField.count()) await bandField.fill("30");
-    }
-    await second.locator("#adaptiveDeload").check();
-    await second.locator("#adaptiveAcknowledged").check();
-    await action(second, "preview-adaptive").click();
-    await second.getByText(/^Разгрузка по запросу\./).waitFor();
+    await action(second, "confirm-pending").waitFor();
+    assert.equal(await second.locator("#adaptiveForm").count(), 0);
     assert.deepEqual(await getRecords(), after);
     await action(second, "close-dialog").click();
     await trainingDay(page);
