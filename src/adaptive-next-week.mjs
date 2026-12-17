@@ -245,20 +245,23 @@ export function previewSimpleWeek(source, options = {}) {
   const application = validateBackup(source);
   const { asOf, painClearance = {}, deloadRequested = false } = options;
   if (!validISODate(asOf)) throw new RangeError("Invalid local date");
-  if (!application.plans.length || application.plans.length >= 64) return { status: "unavailable" };
+  if (application.plans.length >= 64 || !application.plans.length && options.firstWeek !== true) return { status: "unavailable" };
   const report = inspectTrainingHistory(application);
   const previous = application.plans.at(-1);
-  const weekFinished = previous.days.at(-1).date < asOf;
+  const weekFinished = Boolean(previous && previous.days.at(-1).date < asOf);
   const cleared = {};
   const clearance = {};
   for (const exercise of exerciseKeys) {
     const events = report.painEvents[exercise];
-    if (events.length && sameEvents(events, painClearance[exercise] ?? previous.adaptation?.painClearance?.[exercise])) {
+    if (events.length && sameEvents(events, painClearance[exercise] ?? previous?.adaptation?.painClearance?.[exercise])) {
       cleared[exercise] = true;
       clearance[exercise] = events;
     }
   }
-  const history = report.adaptationHistory.filter(row => row.engine === engine || row.pain);
+  const history = report.adaptationHistory.filter(row => row.engine === engine || row.pain ||
+    row.week === report.week - 1 && row.status === "completed" && Number.isInteger(row.rpe) &&
+    row.rpe >= 1 && row.rpe <= 7 && Number.isSafeInteger(row.actualTotal) &&
+    row.actualTotal > sum(row.setTargets));
   const roles = report.crossfitSessions >= 4 ? ["strength", "long"] : ["strength", "density", "long"];
   const bands = exerciseKeys.filter(exercise => bandExercise(application, exercise));
   const readiness = Object.fromEntries(exerciseKeys.map(exercise => [exercise, 1]));
@@ -275,7 +278,7 @@ export function previewSimpleWeek(source, options = {}) {
   const bandReference = {};
   for (const exercise of exerciseKeys) {
     const paused = report.painMovements.includes(exercise) && !cleared[exercise];
-    const returning = cleared[exercise] && !sameEvents(previous.adaptation?.painClearance?.[exercise], clearance[exercise]);
+    const returning = cleared[exercise] && !sameEvents(previous?.adaptation?.painClearance?.[exercise], clearance[exercise]);
     const recent = history.filter(row => row.exercise === exercise && row.week === report.week - 1 && row.weekType === "work");
     const hard = recent.some(row => row.status === "partial" || row.rpe >= 9);
     const unknown = recent.some(row => row.status === "unknown" || row.status === "skipped" ||
@@ -291,17 +294,17 @@ export function previewSimpleWeek(source, options = {}) {
         history: movementHistory, deload, painCleared: cleared[exercise] === true });
     });
     const requested = sum(movement.map(task => task.total));
-    const previousTasks = previous.days.flatMap(day => day.tasks).filter(task =>
+    const previousTasks = (previous?.days ?? []).flatMap(day => day.tasks).filter(task =>
       task.exercise === exercise && !task.test && !task.strengthBand && task.bandCode === "off");
     const previousPlanned = sum(previousTasks.map(task => task.target));
-    const comparableWeek = weekFinished && recent.length > 0 && recent.every(row =>
+    const comparableWeek = weekFinished && previous?.engine === engine && recent.length > 0 && recent.every(row =>
       row.status === "completed" && Number.isSafeInteger(row.actualTotal) && row.actualTotal >= 0 &&
       Number.isInteger(row.rpe) && !row.pain && !row.adjusted && row.phase !== "after" &&
       row.actualTotal <= (exercise === "pulls" && row.variant === "strict" && report.technique !== "strict"
         ? report.strictPulls : report.maxima[exercise]) * row.setTargets.length);
     const observed = comparableWeek ? sum(recent.map(row => row.actualTotal)) : 0;
-    const priorReference = previous.adaptation?.reference?.[exercise];
-    const initial = previous.engine ? priorReference ?? previousPlanned : requested;
+    const priorReference = previous?.adaptation?.reference?.[exercise];
+    const initial = previous?.engine ? priorReference ?? previousPlanned : requested;
     // A recorded exposure can correct a stale planned ceiling, but growth beyond
     // that exposure is bounded. Missing records never establish a zero capacity.
     const referenceValue = comparableWeek ? Math.max(1, Math.floor(observed * 1.1 + 1e-8)) : initial;
