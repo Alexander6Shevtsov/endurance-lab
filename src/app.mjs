@@ -524,7 +524,7 @@ function renderDashboard(){
   <div class="week-layout"><section class="weekly-panel"><div class="week-panel-heading"><h3>Твоя неделя</h3><span class="week-counter">${plan.testWeek?"Контрольные подходы":plan.deloadWeek?"Снижение нагрузки":`${summary.required} профильных занятия`}</span></div><div class="day-list">${plan.days.map(entry=>renderDayChip(plan,entry)).join("")}</div>${renderDayDetail(plan,dayInfo)}</section>${renderInsight(plan)}</div>
   ${dayInfo.kind==="training"&&dayInfo.role==="strength"&&!plan.testWeek&&!plan.deloadWeek?`<div class="info-box" style="margin-top:14px"><strong>Силовой день:</strong> ${strengthSummary}. ${plan.engine?"Сопротивление выбирается вручную, повторения адаптируются отдельно.":"RPE 7–8; повышение резинки только после двух успешных тренировок на верхней границе диапазона."} ${plan.engine?"Если WOD нагружает те же мышцы, скорректируй профильную работу после CrossFit.":"Силовая работа <strong>заменяет</strong> аналогичные упражнения WOD."}</div>`:""}
   ${last&&!plan.testWeek&&plan.days.some(day=>day.date>localISOString(new Date())&&day.tasks.length)?`<section class="chart-panel next-week-panel"><div><h3>Корректировка текущей недели</h3><p class="light-note">Учитывай дополнительную нагрузку и восстановление. Только будущие дни без записей.</p></div><button type="button" class="secondary-button" data-action="replan-week">Пересчитать остаток недели</button></section>`:""}
-  ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">${plan.engine?"Engine 2.1: автоматический объём, подтверждение восстановления и прогноза нагрузки.":summary.finished<summary.required?"Не все занятия отмечены: следующая нагрузка станет легче.":"Повторы, RPE, CrossFit и дополнительные упражнения будут учтены."}</p></div><div class="dashboard-actions">${!plan.engine?`<button type="button" class="secondary-button" data-action="activate-adaptive">Перейти на Engine 2.1</button>`:""}<button type="button" class="primary-button" data-action="generate-next">Сформировать неделю ${plan.weekNumber+1} ↗</button></div></section>`:""}
+  ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">Нагрузка автоматически рассчитывается по максимумам, повторениям и RPE.</p></div><div class="dashboard-actions"><button type="button" class="primary-button" data-action="generate-next">Сформировать неделю ${plan.weekNumber+1} ↗</button></div></section>`:""}
   <details class="history-collapse"><summary>История и график прогресса</summary>${renderLongHistory()}${renderChart()}${renderProgressForecast()}</details>
   <div class="toolbar"><button class="ghost-button small-button" data-action="export-backup">↓ Резервная копия</button><button class="ghost-button small-button" data-action="import-backup">↑ Импорт</button><button class="ghost-button small-button" data-action="print-plan">⎙ Печать</button><button class="ghost-button small-button" data-action="reset-all">Сбросить программу</button></div>
   <div class="footer"><span>Прогрессия — консервативная тренировочная эвристика. При боли или ухудшении техники нагрузку уменьшают.</span></div>`;
@@ -610,16 +610,11 @@ async function storeBaseline(form){
   const createFirstWeek=async()=>{
     const replacesPlan = application.plans.length > 0;
     try{
-      application.strictPulls=strictAmount;
-      const firstPlan=generateWeek(0,1,"Стартовая неделя",latest);
-      application.baseline=latest;
-      application.plans=[firstPlan];
-      application.logs={};
-      application.customSessions={};
-      application.manualMaxima=[];
-      application.viewWeek=0;
-      application.selectedDay=weekdayIndex(application.settings.startDate);
-      application.step=3;
+      const initial={...application,strictPulls:strictAmount,baseline:latest,plans:[],logs:{},customSessions:{},manualMaxima:[],viewWeek:0,step:2};
+      const options={simple:true,firstWeek:true,asOf:initial.settings.startDate};
+      const preview=previewNextAdaptiveWeek(initial,options);
+      if(preview.status!=="preview")throw new Error("Initial plan unavailable");
+      application=applyNextAdaptiveWeek(initial,preview,options.asOf);
       if (!await persistApplication({replace:replacesPlan})) return;
       renderApplication();
       window.scrollTo({top:0,behavior:"smooth"});
@@ -894,46 +889,43 @@ async function confirmAdaptiveWeek(){
   window.scrollTo({top:0,behavior:"smooth"});
   showToast("Неделя Engine 2.1 создана. История сохранена.");
 }
-async function generateNextWeek(){
+async function generateNextWeek(keepPainPaused=false){
+  if(draftIsDirty){showToast("Сначала сохрани редактируемую тренировку.");return;}
+  if(syncSession&&syncSession.status().type!=="synced"){showToast("Сначала дождись синхронизации аккаунта.");return;}
   if(application.plans.length>=64){showToast("Лимит 64 недель. Экспортируй историю и начни новый цикл.");return;}
-  const previous=application.plans[application.plans.length-1];
+  const previous=application.plans.at(-1);
   if(!previous){showToast("Сначала сформируй первую неделю.");return;}
-  if(previous.engine==="adaptive-v2")return openAdaptiveDialog();
-  const summary=summaryForWeek(previous.index);
-  const createFollowingWeek=async()=>{
-    try{
-      const latestWeek=application.plans[application.plans.length-1];
-      if(!latestWeek||latestWeek.index!==previous.index)return;
-      const latestSummary=summaryForWeek(latestWeek.index);
-      const adaptation=estimateNextAdjustment(latestWeek,latestSummary);
-      const nextIndex=application.plans.length;
-      const newWeek=generateWeek(nextIndex,adaptation.adjustment,adaptation.rationale,currentMaxima(nextIndex),{pain:latestSummary.sessionsWithPain>0});
-      application.plans.push(newWeek);
-      application.viewWeek=nextIndex;
-      application.selectedDay=weekdayIndex(newWeek.startDate);
-      application.step=3;
-      if (!await persistApplication()) return;
+  const asOf=localISOString(new Date());
+  const report=inspectTrainingHistory(application);
+  const unresolved=exerciseKeys.filter(exercise=>report.painEvents[exercise].length&&
+    JSON.stringify(report.painEvents[exercise])!==JSON.stringify(previous.adaptation?.painClearance?.[exercise]??[]));
+  const openPreview=(clearance={})=>{
+    const preview=previewNextAdaptiveWeek(application,{simple:true,asOf,painClearance:clearance});
+    if(preview.status!=="preview"){showToast("Не удалось рассчитать следующую неделю.");return;}
+    const unfinished=previous.days.at(-1).date>=asOf;
+    const paused=unresolved.filter(exercise=>!clearance[exercise]);
+    const message=[unfinished?"Текущая неделя ещё не закончена.":"Нагрузка рассчитана по максимумам, фактическим повторениям и RPE.",
+      preview.plan.deloadWeek?"Запланирована разгрузочная неделя.":"",
+      paused.length?"На паузе из-за боли: "+paused.map(exercise=>exerciseInfo[exercise].short).join(", ")+".":"",
+      "Предыдущие недели и результаты сохранятся."].filter(Boolean).join(" ");
+    requestConfirmation({title:"Создать неделю "+preview.plan.weekNumber+"?",message,confirmLabel:"Создать неделю",onConfirm:async()=>{
+      if(draftIsDirty||syncSession&&syncSession.status().type!=="synced"){showToast("Данные изменились. Повтори расчёт.");return;}
+      application=applyNextAdaptiveWeek(application,preview,localISOString(new Date()));
+      if(!await persistApplication({requireCurrent:true}))return;
       renderApplication();
       window.scrollTo({top:0,behavior:"smooth"});
-      showToast(`Неделя ${newWeek.weekNumber} создана. ${adaptation.rationale}`);
-    }catch(error){
-      console.error("Ошибка создания следующей недели",error);
-      showToast("Не удалось сформировать неделю. Проверь сохранённые данные или восстанови их из резервной копии.");
-    }
+      showToast("Новая неделя создана. История сохранена.");
+    }});
   };
-  if(summary.finished<summary.required){
-    const missedSessions=summary.required-summary.finished;
-    const adaptationPreview=estimateNextAdjustment(previous,summary);
-    requestConfirmation({
-      title:`Создать неделю ${previous.weekNumber+1}?`,
-      message:`Не завершено профильных тренировок: ${missedSessions} из ${summary.required}. ${adaptationPreview.rationale} Предыдущая неделя и её записи сохранятся.`,
-      confirmLabel:`Создать неделю ${previous.weekNumber+1}`,
-      onConfirm:createFollowingWeek
-    });
+  if(unresolved.length&&!keepPainPaused){
+    requestConfirmation({title:"Есть отметки о боли",message:"Если симптомы сохраняются или ты не уверен в восстановлении, не возвращай нагрузку. Подтверждай только если все отмеченные симптомы разрешились и движения безболезненны.",confirmLabel:"Подтвердить восстановление",onConfirm:()=>openPreview(Object.fromEntries(unresolved.map(exercise=>[exercise,report.painEvents[exercise]])))});
+    const cancel=dialogHost.querySelector('[data-action="close-dialog"]');
+    if(cancel){cancel.textContent="Создать с паузой";cancel.dataset.action="simple-week-pause";}
     return;
   }
-  await createFollowingWeek();
+  openPreview();
 }
+
 function renderEditMaxima(){
   const latest=currentMaxima();
   dialogHost.innerHTML=`<div class="dialog-backdrop" role="presentation"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"><div class="eyebrow">КОРРЕКТИРОВКА</div><h2 id="dialogTitle">Обновить максимумы</h2><p>Введи фактически проверенные максимумы подряд. Они применятся при создании следующей недели; уже созданные тренировки останутся неизменными.</p><form id="maximaForm" novalidate><div class="field-grid">${exerciseKeys.map(exerciseKey=>`<div class="field"><label for="max_${exerciseKey}">${exerciseInfo[exerciseKey].short}</label><input type="number" id="max_${exerciseKey}" name="max_${exerciseKey}" min="1" max="9999" step="1" required value="${latest[exerciseKey]}"></div>`).join("")}</div>${application.settings.technique!=="strict"?`<div class="field" style="max-width:340px;margin-top:18px"><label for="max_strictPulls">Строгие подтягивания</label><input type="number" id="max_strictPulls" name="max_strictPulls" min="0" max="999" step="1" value="${Number(application.strictPulls)||0}"><span class="field-description">Для дозировки силовых подходов будущих недель</span></div>`:""}<div class="form-error" id="maximaValidationMessage" role="alert" hidden></div><div class="form-actions"><button type="button" class="ghost-button" data-action="close-dialog">Отмена</button><button class="primary-button" type="button" data-action="save-maxima">Сохранить максимумы</button></div></form></div></div>`;
@@ -1062,7 +1054,8 @@ async function handleAction(button){
   if(action==="remove-custom"){return removeCustomExercise(button.dataset.customId);}
   if(action==="save-recovery"){return saveRecovery();}
   if(action==="generate-next"){return generateNextWeek();}
-  if(action==="activate-adaptive"){return openAdaptiveDialog();}
+  if(action==="simple-week-pause"){closeDialog();return generateNextWeek(true);}
+  if(action==="activate-adaptive"){return generateNextWeek();}
   if(action==="preview-adaptive"){return showAdaptivePreview();}
   if(action==="apply-adaptive"){return confirmAdaptiveWeek();}
   if(action==="replan-week"){return openReplanDialog();}
