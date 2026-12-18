@@ -1,4 +1,4 @@
-import { addDays, bandOptions, clamp, exerciseKeys, getWeekdayEntry, makeChronologicalDays, numericValue } from "./shared.mjs";
+import { addDays, bandOptions, clamp, exerciseKeys, getWeekdayEntry, makeChronologicalDays, missedWeekRationale, numericValue } from "./shared.mjs";
 
 export function createTraining(getApplication) {
   const strengthRanges={pushes:{minimum:6,maximum:10},squats:{minimum:8,maximum:12}};
@@ -283,7 +283,7 @@ export function createTraining(getApplication) {
     else if(lastSummary.volumeRatio<.98){multiplier=.97;rationale="Повторы выполнены частично: небольшое снижение для закрепления техники.";}
     return {adjustment:clamp(Number((previousFactor*multiplier).toFixed(3)),.65,1.18),rationale};
   }
-  function weekTypeLabel(plan){return plan.testWeek?"Контрольные максимумы":plan.deloadWeek?"Облегчённая неделя":"Рабочая неделя";}
+  function weekTypeLabel(plan){return plan.rationale===missedWeekRationale?"Календарный пропуск":plan.testWeek?"Контрольные максимумы":plan.deloadWeek?"Облегчённая неделя":"Рабочая неделя";}
 
   function roundTarget(value){return Math.max(1,Math.floor(value));}
   return {bandSelection, bandName, selectedCrossfitDays, currentMaxima, maximumHistory, generateWeek, getWeekLog, summaryForWeek, estimateNextAdjustment, weekTypeLabel};
