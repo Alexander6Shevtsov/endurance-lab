@@ -218,3 +218,110 @@ test("2.2 verified zero recovery survives an intervening deload", () => {
   application = advance(application);
   assert.ok(dose(application, "pulls") > 0);
 });
+
+
+function octoberRegressionProfile() {
+  const application = profile();
+  application.settings.startDate = "2026-10-01";
+  const first = advance(application);
+  record(first, { effort: 6 });
+  assert.deepEqual(first.plans[0].adaptation.weeklyCeiling, { pulls: 75, pushes: 119, squats: 272 });
+  return first;
+}
+
+test("2.2 October regression: late creation resumes the current week without backdated assignments", () => {
+  const application = octoberRegressionProfile();
+  const snapshot = canonicalJSON(application);
+  const preview = previewSimpleWeek(application, { asOf: "2026-12-18" });
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.missedWeeks, 10);
+  assert.equal(preview.plan.weekNumber, 12);
+  assert.equal(preview.plan.startDate, "2026-12-17");
+  assert.deepEqual(preview.plan.days.filter(day => day.tasks.length).map(day => day.date), ["2026-12-19", "2026-12-22"]);
+  assert.equal(preview.plan.days.flatMap(day => day.tasks).length, 6);
+  const next = applyNextAdaptiveWeek(application, preview, "2026-12-18");
+  assert.equal(canonicalJSON(application), snapshot);
+  assert.deepEqual(next.plans[0], application.plans[0]);
+  assert.deepEqual(next.logs, application.logs);
+  assert.deepEqual(next.customSessions, application.customSessions);
+  assert.deepEqual(next.plans.at(-1).maxima, application.baseline);
+  for (const missed of next.plans.slice(1, -1)) {
+    assert.ok(missed.rationale.startsWith("Календарный пропуск."));
+    assert.equal(missed.days.flatMap(day => day.tasks).length, 0);
+    assert.deepEqual(missed.adaptation.weeklyCeiling, { pulls: 0, pushes: 0, squats: 0 });
+    assert.equal(missed.testWeek, false);
+    assert.equal(missed.deloadWeek, false);
+  }
+  for (const exercise of ["pulls", "pushes", "squats"]) {
+    assert.ok(dose(next, exercise) > 0);
+    assert.ok(dose(next, exercise) <= preview.plan.adaptation.weeklyCeiling[exercise]);
+    assert.ok(dose(next, exercise) < application.plans[0].adaptation.weeklyCeiling[exercise]);
+  }
+  assert.deepEqual(fromRecords(exportRecords(next), viewOf(next)), next);
+  assert.throws(() => applyNextAdaptiveWeek(application, preview, "2026-12-19"));
+});
+
+test("2.2 October regression: already saved empty week is preserved during catch-up", () => {
+  const application = octoberRegressionProfile();
+  const old = previewSimpleWeek(application, { asOf: "2026-10-08" }).plan;
+  for (const day of old.days) {
+    day.tasks = [];
+    day.role = null;
+    day.kind = day.crossfit ? "crossfit" : day.index === 6 || day.index === 2 ? "rest" : "recovery";
+  }
+  application.plans.push(old);
+  const preview = previewSimpleWeek(application, { asOf: "2026-12-18" });
+  assert.equal(preview.missedWeeks, 9);
+  assert.equal(preview.plan.weekNumber, 12);
+  const next = applyNextAdaptiveWeek(application, preview, "2026-12-18");
+  assert.deepEqual(next.plans.slice(0, 2), application.plans);
+  assert.deepEqual(next.logs, application.logs);
+  assert.equal(next.plans.at(-1).days.flatMap(day => day.tasks).length, 6);
+});
+
+test("2.2 October regression: calendar boundaries, actual cap and two easy exposures", () => {
+  let application = octoberRegressionProfile();
+  assert.equal(previewSimpleWeek(application, { asOf: "2026-10-07" }).status, "week-in-progress");
+  const onTime = previewSimpleWeek(application, { asOf: "2026-10-08" });
+  assert.equal(onTime.plan.days.flatMap(day => day.tasks).length, 9);
+  assert.deepEqual(onTime.plan.adaptation.reference, { pulls: 82, pushes: 130, squats: 299 });
+  assert.deepEqual(onTime.plan.adaptation.weeklyCeiling, { pulls: 75, pushes: 119, squats: 272 });
+  const partial = previewSimpleWeek(application, { asOf: "2026-10-10" });
+  assert.equal(partial.plan.days.flatMap(day => day.tasks).length, 6);
+  assert.ok(partial.plan.days.filter(day => day.date < "2026-10-10").every(day => !day.tasks.length));
+  const lastDay = previewSimpleWeek(application, { asOf: "2026-10-14" });
+  assert.equal(lastDay.calendarLimited, true);
+  assert.deepEqual(lastDay.plan.adaptation.weeklyCeiling, { pulls: 0, pushes: 0, squats: 0 });
+  application = applyNextAdaptiveWeek(application, onTime, "2026-10-08");
+  record(application, { effort: 6 });
+  application = advance(application);
+  for (const exercise of ["pulls", "pushes", "squats"]) {
+    const prior = onTime.plan.adaptation.weeklyCeiling[exercise];
+    assert.ok(dose(application, exercise) > prior);
+    assert.ok(dose(application, exercise) <= Math.floor(prior * 1.1 + 1e-8));
+  }
+  assert.deepEqual(application.plans.at(-1).maxima, application.baseline);
+});
+
+test("2.2 catch-up does not erase pain or confirmed zero results", () => {
+  const application = octoberRegressionProfile();
+  record(application, { effort: 6, zeros: true });
+  const day = application.plans[0].days.find(day => day.tasks.length);
+  application.logs[`0-${day.index}`].pain = true;
+  const preview = previewSimpleWeek(application, { asOf: "2026-12-18" });
+  assert.equal(preview.status, "preview");
+  assert.equal(preview.plan.days.flatMap(day => day.tasks).length, 0);
+  assert.deepEqual(preview.candidate.logs, application.logs);
+  const noPain = octoberRegressionProfile();
+  record(noPain, { effort: 6, zeros: true });
+  const zero = previewSimpleWeek(noPain, { asOf: "2026-12-18" });
+  assert.ok(zero.plan.days.flatMap(day => day.tasks).length > 0);
+  assert.equal(zero.plan.days.flatMap(day => day.tasks).filter(task => task.exercise === "pulls").length, 0);
+});
+
+test("2.2 catch-up cannot consume a completed 64-week calendar cycle", () => {
+  const application = octoberRegressionProfile();
+  const snapshot = canonicalJSON(application);
+  assert.equal(previewSimpleWeek(application, { asOf: addDays(application.settings.startDate, 64 * 7) }).status, "cycle-expired");
+  assert.equal(canonicalJSON(application), snapshot);
+});
