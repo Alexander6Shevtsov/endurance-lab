@@ -68,3 +68,6 @@ export function clamp(value,minimum,maximum){return Math.min(maximum,Math.max(mi
 export function escapeHTML(value){
   return String(value??"").replace(/[&<>"']/g,character=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"})[character]);
 }
+
+
+export const missedWeekRationale = "Календарный пропуск. Неделя прошла до формирования плана; профильные задания не назначены, результаты не добавлены.";
