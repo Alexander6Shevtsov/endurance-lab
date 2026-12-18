@@ -217,6 +217,7 @@ async function oobCode(email, type) {
 test("Локальная программа, тренировки, JSON, мобильная ширина и запуск без сети", { timeout: 75_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true });
   const page = await pageFor(context);
+  await page.clock.setFixedTime(new Date("2026-03-09T12:00:00Z"));
   await page.goto(origin);
   await action(page, "navigate", '[data-index="1"]').click();
   await page.locator("#goal_pulls").fill("0");
