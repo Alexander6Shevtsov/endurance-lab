@@ -4,7 +4,7 @@ import { prescribeWeek, prescribeSimpleTask } from "./adaptive-training.mjs";
 import { assessWorkload } from "./adaptive-workload.mjs";
 import { assessDeload, deloadReasonLabel, estimateWeeklyVolume } from "./adaptive-weekly-volume.mjs";
 import { createTraining } from "./training.mjs";
-import { addDays, bandOptions, exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
+import { addDays, bandOptions, exerciseKeys, missedWeekRationale, validISODate, weekdayIndex } from "./shared.mjs";
 
 const engine = "adaptive-v2";
 const labels = { strength: "Силовая выносливость", density: "Плотность", long: "Непрерывный подход" };
@@ -299,6 +299,39 @@ function capSimpleTasks(tasks, ceiling) {
 // assumed to be zero physiological load or used as evidence of recovery.
 export function previewSimpleWeek(source, options = {}) {
   const application = validateBackup(source);
+  const { asOf } = options;
+  if (!validISODate(asOf)) throw new RangeError("Invalid local date");
+  if (application.plans.length >= 64) return { status: "unavailable" };
+  const nextStart = addDays(application.settings.startDate, application.plans.length * 7);
+  if (application.plans.length && addDays(nextStart, 6) < asOf) {
+    if (addDays(application.settings.startDate, 64 * 7) <= asOf)
+      return { status: "cycle-expired" };
+    let working = application;
+    let missedWeeks = 0;
+    while (addDays(working.settings.startDate, working.plans.length * 7 + 6) < asOf) {
+      const preview = previewSingleSimpleWeek(working, options);
+      if (preview.status !== "preview") return preview;
+      const missed = preview.candidate.plans.at(-1);
+      missed.rationale = missedWeekRationale;
+      missed.testWeek = false;
+      missed.deloadWeek = false;
+      missed.adaptation.weeklyCeiling = Object.fromEntries(exerciseKeys.map(exercise => [exercise, 0]));
+      missed.adaptation.painClearance = structuredClone(working.plans.at(-1).adaptation?.painClearance ?? {});
+      working = validateBackup(preview.candidate);
+      missedWeeks++;
+    }
+    const preview = previewSingleSimpleWeek(working, options);
+    if (preview.status !== "preview") return preview;
+    const upcoming = preview.plan.days.find(day => day.date >= asOf && day.tasks.length) ??
+      preview.plan.days.find(day => day.date >= asOf);
+    if (upcoming) preview.candidate.selectedDay = upcoming.index;
+    return { ...preview, signature: sourceSignature(application), missedWeeks };
+  }
+  return previewSingleSimpleWeek(application, options);
+}
+
+function previewSingleSimpleWeek(source, options = {}) {
+  const application = validateBackup(source);
   const { asOf, painClearance = {}, deloadRequested = false } = options;
   if (!validISODate(asOf)) throw new RangeError("Invalid local date");
   if (application.plans.length >= 64 || !application.plans.length && options.firstWeek !== true) return { status: "unavailable" };
@@ -442,6 +475,7 @@ export function previewSimpleWeek(source, options = {}) {
     day.tasks = session.filter(task => task.status === "planned").map(makeTask);
     if (day.tasks.length) { day.role = role; day.kind = "training"; }
   }
+  const calendarLimited = tasks.some(task => task.reason === "expired-date") && !calendar.days.some(day => day.tasks.length);
   const controlSlots = calendar.days.filter(day => !day.crossfit && day.date >= asOf);
   const eligibleControls = controlExercises.filter(exercise => !reassess.includes(exercise));
   const control = eligibleControls.length > 0 && controlSlots.length >= eligibleControls.length;
@@ -465,9 +499,13 @@ export function previewSimpleWeek(source, options = {}) {
       reference[exercise] = previous?.adaptation?.reference?.[exercise] ?? reference[exercise];
     }
   }
+  if (calendarLimited && !control) {
+    for (const exercise of exerciseKeys) weeklyCeiling[exercise] = 0;
+  }
   const plan = { ...calendar, engine, testWeek: control, deloadWeek: deload, crossfitFactor: 1,
     rationale: (control ? "Контрольные замеры вместо обычной нагрузки." : "Нагрузка по целям, текущим максимумам, профильным повторениям и RPE.") +
       (deload ? " " + deloadReasonLabel(assessment.reason) + "." : "") +
+      (calendarLimited && !control ? " Все доступные профильные дни этой недели уже прошли; нагрузка не переносится на оставшиеся дни." : "") +
       (reassess.length ? " Есть движения без повторений: уточни проверенные максимумы или сопротивление резинки перед возвращением нагрузки." : ""),
     adaptation: { revision: 22, strictMaximum: report.strictPulls, reference, weeklyCeiling, forecast, readiness, bandReference, cadenceGoals: {}, painClearance: clearance } };
   const candidate = structuredClone(application);
@@ -477,6 +515,6 @@ export function previewSimpleWeek(source, options = {}) {
   candidate.step = 3;
   const validated = validateBackup(candidate);
   return { status: "preview", options: structuredClone({ ...options, simple: true }), signature: sourceSignature(application),
-    asOf, report, proposal: { roles, tasks: control ? [] : tasks, week: report.week, deload, control }, candidate: validated,
+    asOf, report, calendarLimited: calendarLimited && !control, proposal: { roles, tasks: control ? [] : tasks, week: report.week, deload, control }, candidate: validated,
     plan: validated.plans.at(-1), deloadAssessment: assessment };
 }
