@@ -20,6 +20,12 @@ export function createTraining(getApplication) {
     return Array.isArray(days)?days.filter(value=>Number.isInteger(value)&&value>=0&&value<7):[1,3,5];
   }
   const weekIntensity = [.60,.65,.70,.40,.65,.70,.75,1,.65,.70,.75,.40,.70,.75,.80,1];
+  function validControl(plan,task,log){
+    if(plan.adaptation?.revision!==22)return true;
+    return !log.pain&&log.taskFeedback?.[task.taskId]?.uninterrupted===true&&
+      !task.strengthBand&&task.bandCode==="off"&&
+      task.variant===(task.exercise==="pulls"?getApplication().settings.technique:"bodyweight");
+  }
   function currentMaxima(beforeWeek=999){
     const maxima={...getApplication().baseline};
     const maximumEvents=[];
@@ -33,7 +39,7 @@ export function createTraining(getApplication) {
         const logEntry=getApplication().logs[`${weekIndex}-${dayInfo.index}`];
         if(!logEntry||!logEntry.saved)continue;
         for(const task of dayInfo.tasks){
-          if(!task.test||!logEntry.checks?.[task.taskId]||logEntry.taskFeedback?.[task.taskId]?.uninterrupted===false||logEntry.taskFeedback?.[task.taskId]?.pain===true)continue;
+          if(!task.test||!logEntry.checks?.[task.taskId]||logEntry.taskFeedback?.[task.taskId]?.uninterrupted===false||logEntry.taskFeedback?.[task.taskId]?.pain===true||!validControl(plan,task,logEntry))continue;
           const observed=numericValue(logEntry.actual?.[task.taskId]);
           if(observed)maximumEvents.push({week:weekIndex,key:task.exercise,amount:observed,priority:2});
         }
@@ -59,7 +65,7 @@ export function createTraining(getApplication) {
           const logEntry=getApplication().logs[`${weekIndex}-${dayInfo.index}`];
           if(!logEntry||!logEntry.saved)continue;
           for(const task of dayInfo.tasks){
-            if(task.test&&logEntry.checks?.[task.taskId]&&logEntry.taskFeedback?.[task.taskId]?.uninterrupted!==false&&logEntry.taskFeedback?.[task.taskId]?.pain!==true){
+            if(task.test&&logEntry.checks?.[task.taskId]&&logEntry.taskFeedback?.[task.taskId]?.uninterrupted!==false&&logEntry.taskFeedback?.[task.taskId]?.pain!==true&&validControl(plan,task,logEntry)){
               const actualCount=numericValue(logEntry.actual?.[task.taskId]);
               if(actualCount){latest[task.exercise]=actualCount;changed=true;}
             }

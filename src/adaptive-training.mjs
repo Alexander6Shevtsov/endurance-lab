@@ -191,7 +191,7 @@ export const simpleDosePolicy = Object.freeze({
   deload: .60
 });
 
-export function prescribeSimpleTask({ exercise, variant, role, maximum, week, history = [], deload = false, painCleared = false }) {
+export function prescribeSimpleTask({ exercise, variant, role, maximum, week, history = [], deload = false, painCleared = false, goal, recalibrate = false, verifiedAfter = -1 }) {
   const settings = simpleDosePolicy[role];
   if (!["strength", "density", "long"].includes(role) || !matchingVariant(exercise, variant) ||
       !exerciseNames.includes(exercise) || !Number.isSafeInteger(maximum) || maximum < 0 || maximum > 9999 ||
@@ -205,10 +205,20 @@ export function prescribeSimpleTask({ exercise, variant, role, maximum, week, hi
     .sort((first, second) => first.week - second.week);
   const latest = comparable.at(-1);
   const prior = comparable.at(-2);
-  const initial = Math.max(1, Math.floor(maximum * settings.ratio)) * settings.sets;
-  const ceiling = Math.max(1, Math.min(maximum - 1, Math.floor(maximum * settings.ceiling))) * settings.sets;
+  const goalAware = Number.isSafeInteger(goal) && goal > 0;
+  const goalRatio = goalAware ? maximum / goal : 0;
+  const ratio = goalAware && role === "long" ? goalRatio >= 1 ? .50 : goalRatio >= .60 ? .70 : settings.ratio : settings.ratio;
+  const goalLimit = goalAware && role === "long" ? goal : maximum;
+  const initial = Math.max(1, Math.min(goalLimit, Math.floor(maximum * ratio))) * settings.sets;
+  const ceiling = Math.max(1, Math.min(goalLimit, maximum - 1, Math.floor(maximum * settings.ceiling))) * settings.sets;
   let total = initial;
   let reason = "initial-calibration";
+  if (goalAware) {
+    const zero = comparable.findLast(row => measured(row)?.total === 0);
+    const confirmed = comparable.findLast(row => (measured(row)?.total ?? 0) > 0);
+    if (zero && zero.week >= verifiedAfter && (!confirmed || confirmed.week <= zero.week))
+      return taskResult(base, [], "no-repetitions-reassess", "calibration");
+  }
   if (latest) {
     const prescribed = sum(latest.setTargets);
     const performance = measured(latest);
@@ -216,8 +226,14 @@ export function prescribeSimpleTask({ exercise, variant, role, maximum, week, hi
     const validEffort = Number.isInteger(effort) && effort >= 1 && effort <= 10;
     total = prescribed;
     reason = "hold";
-    if (latest.week < week - 4) {
-      total = Math.min(initial, Math.floor(prescribed * .85));
+    const confirmed = comparable.findLast(row => (measured(row)?.total ?? 0) > 0);
+    const gap = goalAware ? week - (confirmed?.week ?? comparable[0].week) > 4 : latest.week < week - 4;
+    if (goalAware && recalibrate && (!performance || performance.total > 0 || verifiedAfter > latest.week)) {
+      total = Math.min(initial, Math.max(prescribed + 1, Math.floor(prescribed * 1.10)));
+      reason = "maximum-recalibration";
+    } else if (gap) {
+      const confirmedTotal = confirmed ? sum(confirmed.setTargets) : prescribed;
+      total = Math.min(initial, prescribed, Math.floor(confirmedTotal * .85));
       reason = "return-after-gap";
     } else if (latest.status === "skipped" || !performance) {
       reason = "skip-no-progression";
@@ -241,6 +257,7 @@ export function prescribeSimpleTask({ exercise, variant, role, maximum, week, hi
       reason = "two-easy-exposures";
     }
   }
+  if (goalAware && goalRatio >= 1 && role === "long") total = Math.min(total, initial);
   if (deload) {
     total = Math.floor(total * simpleDosePolicy.deload);
     reason = "deload";

@@ -4,7 +4,7 @@ import { prescribeWeek, prescribeSimpleTask } from "./adaptive-training.mjs";
 import { assessWorkload } from "./adaptive-workload.mjs";
 import { assessDeload, deloadReasonLabel, estimateWeeklyVolume } from "./adaptive-weekly-volume.mjs";
 import { createTraining } from "./training.mjs";
-import { bandOptions, exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
+import { addDays, bandOptions, exerciseKeys, validISODate, weekdayIndex } from "./shared.mjs";
 
 const engine = "adaptive-v2";
 const labels = { strength: "Силовая выносливость", density: "Плотность", long: "Непрерывный подход" };
@@ -19,7 +19,8 @@ const reasonLabels = {
   "no-repetitions-reassess": "Требуется калибровка", "band-calibration": "Отдельная калибровка резинки",
   "band-hold": "Закрепление нагрузки с резинкой", "band-progress": "Прогрессия на том же сопротивлении",
   "band-recovery": "Облегчение работы с резинкой", "band-deferred": "Нет подтверждённого бюджета резинки",
-  "expired-date": "Дата уже прошла", "clearance-return": "Возвращение после боли"
+  "expired-date": "Дата уже прошла", "clearance-return": "Возвращение после боли",
+  "maximum-recalibration": "Калибровка по новому проверенному максимуму"
 };
 
 export function adaptationReason(reason) {
@@ -235,6 +236,9 @@ function simpleBandPrescription({ exercise, application, report, readiness, allo
     row.rpe >= 1 && row.rpe <= 7 && Number.isSafeInteger(row.actualTotal) &&
     row.actualTotal >= sum(row.setTargets) && row.actualTotal <= 3 * range.maximum * 2;
   const completed = latest?.week === report.week - 1 && easy(latest);
+  const confirmed = rows.findLast(row => (row.actualTotal ?? 0) > 0);
+  const zero = rows.findLast(row => row.status !== "skipped" && row.actualTotal === 0);
+  const requiresCalibration = Boolean(zero && (!confirmed || confirmed.week <= zero.week));
   if (latest && (latest.status === "partial" || latest.rpe >= 9)) {
     total = Math.min(Math.floor(total * .8), latest.actualTotal ?? total);
     if (total < 3 * range.minimum && available.indexOf(bandCode) > 0) {
@@ -242,8 +246,8 @@ function simpleBandPrescription({ exercise, application, report, readiness, allo
       total = Math.min(3 * range.minimum, latest.actualTotal ?? total);
     }
     reason = "band-recovery";
-  } else if (latest && latest.week < report.week - 4) {
-    total = Math.floor(total * .8);
+  } else if (latest && (confirmed?.week ?? rows[0].week) < report.week - 4) {
+    total = Math.min(total, Math.floor((confirmed ? sum(confirmed.setTargets) : 3 * range.minimum) * .8));
     reason = "band-recovery";
   } else if (allowProgress && !deload && readiness === 1 && completed) {
     const upper = 3 * range.maximum;
@@ -265,10 +269,10 @@ function simpleBandPrescription({ exercise, application, report, readiness, allo
     reason = "band-recovery";
   }
   total = Math.min(3 * range.maximum, Math.max(0, total));
-  const setTargets = paused ? [] : distribute(total, 3);
+  const setTargets = paused || requiresCalibration ? [] : distribute(total, 3);
   return { exercise, variant: "resisted", bandCode, role: "strength", restSeconds: 180,
-    targetRPE: deload ? 5 : 7, setTargets, total: sum(setTargets), reason: paused ? "pain-review" : reason,
-    status: paused ? "paused" : setTargets.length ? "planned" : "deferred" };
+    targetRPE: deload ? 5 : 7, setTargets, total: sum(setTargets), reason: paused ? "pain-review" : requiresCalibration ? "no-repetitions-reassess" : reason,
+    status: paused ? "paused" : requiresCalibration ? "calibration" : setTargets.length ? "planned" : "deferred" };
 }
 
 function capSimpleTasks(tasks, ceiling) {
@@ -301,6 +305,14 @@ export function previewSimpleWeek(source, options = {}) {
   const report = inspectTrainingHistory(application);
   const previous = application.plans.at(-1);
   const weekFinished = Boolean(previous && previous.days.at(-1).date < asOf);
+  if (previous && !weekFinished) return { status: "week-in-progress", availableFrom: addDays(previous.days.at(-1).date, 1) };
+  const lastControl = application.plans.findLast(plan => plan.testWeek);
+  const controlDue = report.week >= 7 && (!lastControl || report.week - lastControl.index >= 8);
+  const latestVerified = exercise => Math.max(-1,
+    ...application.manualMaxima.filter(entry => entry.key === exercise && entry.week <= report.week).map(entry => entry.week),
+    ...report.history.filter(row => row.exercise === exercise && row.weekType === "test" && row.status === "completed" &&
+      row.uninterrupted === true && !row.pain && row.actualTotal > 0 && row.actualTotal <= 9999 &&
+      row.variant === (exercise === "pulls" ? report.technique : "bodyweight")).map(row => row.week + 1));
   const cleared = {};
   const clearance = {};
   for (const exercise of exerciseKeys) {
@@ -310,7 +322,7 @@ export function previewSimpleWeek(source, options = {}) {
       clearance[exercise] = events;
     }
   }
-  const history = report.adaptationHistory.filter(row => row.engine === engine || row.pain ||
+  const history = report.adaptationHistory.filter(row => row.engine === engine || row.pain || row.actualTotal === 0 && row.status === "partial" ||
     row.week === report.week - 1 && row.status === "completed" && Number.isInteger(row.rpe) &&
     row.rpe >= 1 && row.rpe <= 7 && Number.isSafeInteger(row.actualTotal) &&
     row.actualTotal > sum(row.setTargets));
@@ -319,10 +331,21 @@ export function previewSimpleWeek(source, options = {}) {
   const readiness = Object.fromEntries(exerciseKeys.map(exercise => [exercise, 1]));
   const profileReport = { ...report, crossfit: [], additional: report.additional };
   const assessment = assessDeload({ report: profileReport, readiness, requested: deloadRequested,
-    scheduled: report.week % 16 === 3 || report.week % 16 === 11,
+    scheduled: !previous?.deloadWeek && (report.week % 16 === 3 || report.week % 16 === 11),
     completedWorkWeeks: weekFinished && application.plans.length >= 2 &&
       application.plans.slice(-2).every(plan => !plan.testWeek && !plan.deloadWeek) });
   const deload = assessment.deload;
+  const recentRows = report.history.filter(row => row.week === report.week - 1);
+  const controlExercises = controlDue && !deload ? exerciseKeys.filter(exercise =>
+    (!report.painMovements.includes(exercise) || cleared[exercise]) &&
+    !(cleared[exercise] && !sameEvents(previous?.adaptation?.painClearance?.[exercise], clearance[exercise])) &&
+    recentRows.some(row => row.exercise === exercise && row.variant === (exercise === "pulls" ? report.technique : "bodyweight") &&
+      row.status === "completed" && row.actualTotal > 0 && (row.rpe ?? row.sessionRPE) <= 7 && (row.rpe ?? row.sessionRPE) >= 1) &&
+    !recentRows.some(row => row.exercise === exercise && (row.pain || row.status !== "completed" ||
+      (row.rpe ?? row.sessionRPE ?? 10) >= 8 || (row.sessionRPE ?? 0) >= 8)) &&
+    !report.additional.some(row => row.week === report.week - 1 && (row.exercise === exercise || row.exercise === "other") && row.repetitions > 0 && row.rpe >= 8)
+  ) : [];
+  const reassess = [];
   const tasks = [];
   const reference = {};
   const weeklyCeiling = {};
@@ -332,24 +355,36 @@ export function previewSimpleWeek(source, options = {}) {
     const paused = report.painMovements.includes(exercise) && !cleared[exercise];
     const returning = cleared[exercise] && !sameEvents(previous?.adaptation?.painClearance?.[exercise], clearance[exercise]);
     const recent = history.filter(row => row.exercise === exercise && row.week === report.week - 1 && row.weekType === "work");
-    const hard = recent.some(row => row.status === "partial" || row.rpe >= 9);
-    const unknown = recent.some(row => row.status === "unknown" || row.status === "skipped" ||
+    const recentProfile = recentRows.filter(row => row.exercise === exercise && row.weekType === "work");
+    const hard = recentProfile.some(row => row.status === "partial" || Math.max(row.rpe ?? 0, row.sessionRPE ?? 0) >= 9);
+    const unknown = recentProfile.some(row => row.status === "unknown" || row.status === "skipped" ||
       !Number.isInteger(row.rpe));
     const incomplete = !weekFinished || unknown || hard;
     const movementHistory = incomplete ? history.map(row => row.exercise === exercise && row.week === report.week - 1
-      ? { ...row, rpe: row.rpe >= 9 ? row.rpe : undefined } : row) : history;
+      ? { ...row, rpe: (row.rpe ?? row.sessionRPE) >= 9 ? row.rpe ?? row.sessionRPE : undefined } : row) : history;
     const movement = roles.filter(role => role !== "strength" || !bands.includes(exercise)).map(role => {
       const variant = exercise === "pulls" ? role === "strength" ? "strict" : report.technique : "bodyweight";
       const maximum = exercise === "pulls" && variant === "strict" && report.technique !== "strict"
         ? report.strictPulls : report.maxima[exercise];
+      const strict = exercise === "pulls" && variant === "strict" && report.technique !== "strict";
+      const previousMaximum = strict ? previous?.adaptation?.strictMaximum : previous?.maxima?.[exercise];
+      const verifiedAfter = strict ? Math.max(-1, ...application.manualMaxima.filter(entry => entry.key === "pulls").map(entry => entry.week)) : latestVerified(exercise);
+      const matchedHistory = movementHistory.filter(row => row.exercise === exercise && row.variant === variant && row.role === role);
+      const lastZero = matchedHistory.findLast(row => row.actualTotal === 0 && row.status !== "skipped");
+      const lastPositive = matchedHistory.findLast(row => row.actualTotal > 0);
+      const verifiedReturn = lastZero && lastZero.week < verifiedAfter && (!lastPositive || lastPositive.week <= lastZero.week);
+      const recalibrate = !hard && !paused && !returning && !deload &&
+        (previousMaximum !== undefined && previousMaximum !== maximum || verifiedReturn);
       return prescribeSimpleTask({ exercise, variant, role, maximum, week: report.week,
-        history: movementHistory, deload, painCleared: cleared[exercise] === true });
+        history: movementHistory, deload, painCleared: cleared[exercise] === true,
+        goal: application.settings.goals[exercise], recalibrate, verifiedAfter: strict && previousMaximum !== undefined && previousMaximum !== maximum ? report.week : verifiedAfter });
     });
+    if (movement.some(task => task.reason === "no-repetitions-reassess")) reassess.push(exercise);
     const requested = sum(movement.map(task => task.total));
     const previousTasks = (previous?.days ?? []).flatMap(day => day.tasks).filter(task =>
       task.exercise === exercise && !task.test && !task.strengthBand && task.bandCode === "off");
     const previousPlanned = sum(previousTasks.map(task => task.target));
-    const comparableWeek = weekFinished && previous?.engine === engine && recent.length > 0 && recent.every(row =>
+    const comparableWeek = weekFinished && !hard && !unknown && previous?.engine === engine && recent.length > 0 && recent.every(row =>
       row.status === "completed" && Number.isSafeInteger(row.actualTotal) && row.actualTotal >= 0 &&
       Number.isInteger(row.rpe) && !row.pain && !row.adjusted && row.phase !== "after" &&
       row.actualTotal <= (exercise === "pulls" && row.variant === "strict" && report.technique !== "strict"
@@ -357,9 +392,19 @@ export function previewSimpleWeek(source, options = {}) {
     const observed = comparableWeek ? sum(recent.map(row => row.actualTotal)) : 0;
     const priorReference = previous?.adaptation?.reference?.[exercise];
     const initial = previous?.engine ? priorReference ?? previousPlanned : requested;
+    const verifiedNow = latestVerified(exercise) === report.week && report.week > 0;
+    const changedMaximum = previous && previous.maxima[exercise] !== report.maxima[exercise];
+    const changedStrict = exercise === "pulls" && previous?.adaptation?.strictMaximum !== undefined &&
+      previous.adaptation.strictMaximum !== report.strictPulls;
+    const recalibrating = !paused && !returning && !hard && !deload && (verifiedNow || changedMaximum || changedStrict ||
+      movement.some(task => task.reason === "maximum-recalibration"));
     // A recorded exposure can correct a stale planned ceiling, but growth beyond
     // that exposure is bounded. Missing records never establish a zero capacity.
-    const referenceValue = comparableWeek ? Math.max(1, Math.floor(observed * 1.1 + 1e-8)) : initial;
+    let referenceValue = comparableWeek && observed > 0 ? Math.max(1, Math.floor(observed * 1.1 + 1e-8)) : initial;
+    if (recalibrating) {
+      const bound = initial > 0 ? Math.max(initial + 1, Math.floor(initial * 1.1 + 1e-8)) : Math.max(1, Math.floor(requested * .5));
+      referenceValue = Math.max(referenceValue, Math.min(requested, bound));
+    }
     reference[exercise] = Math.min(999999, Math.max(0, referenceValue));
     const customReps = sum(report.additional.filter(row => row.week === report.week - 1 &&
       row.exercise === exercise && row.bandCode === "off").map(row => row.repetitions));
@@ -371,9 +416,11 @@ export function previewSimpleWeek(source, options = {}) {
     tasks.push(...movement);
     if (bands.includes(exercise)) {
       bandReference[exercise] = exercise === "pushes" ? 30 : 36;
-      tasks.push(simpleBandPrescription({ exercise, application, report,
+      const bandTask = simpleBandPrescription({ exercise, application, report,
         readiness: paused ? .5 : returning ? .5 : hard ? .8 : 1, allowProgress: !incomplete && !returning,
-        deload, paused }));
+        deload, paused });
+      if (bandTask.reason === "no-repetitions-reassess" && !reassess.includes(exercise)) reassess.push(exercise);
+      tasks.push(bandTask);
     }
   }
   const calendar = createTraining(() => application).generateWeek(report.week, 1, "План по фактическим результатам", report.maxima);
@@ -395,9 +442,34 @@ export function previewSimpleWeek(source, options = {}) {
     day.tasks = session.filter(task => task.status === "planned").map(makeTask);
     if (day.tasks.length) { day.role = role; day.kind = "training"; }
   }
-  const plan = { ...calendar, engine, testWeek: false, deloadWeek: deload, crossfitFactor: 1,
-    rationale: "Нагрузка по текущим максимумам, профильным повторениям и RPE." + (deload ? " " + deloadReasonLabel(assessment.reason) : ""),
-    adaptation: { reference, weeklyCeiling, forecast, readiness, bandReference, cadenceGoals: {}, painClearance: clearance } };
+  const controlSlots = calendar.days.filter(day => !day.crossfit && day.date >= asOf);
+  const eligibleControls = controlExercises.filter(exercise => !reassess.includes(exercise));
+  const control = eligibleControls.length > 0 && controlSlots.length >= eligibleControls.length;
+  if (control) {
+    for (const day of calendar.days) {
+      day.tasks = [];
+      day.role = null;
+      day.kind = day.crossfit ? "crossfit" : "rest";
+    }
+    for (const [position, exercise] of eligibleControls.entries()) {
+      const day = controlSlots[position];
+      const variant = exercise === "pulls" ? report.technique : "bodyweight";
+      day.role = { pulls: "testPulls", pushes: "testPushes", squats: "testSquats" }[exercise];
+      day.kind = "training";
+      day.tasks = [{ taskId: `test_${exercise}`, exercise, variant, test: true, sets: 1, reps: 0, target: 0,
+        bandCode: "off", strengthBand: false, tag: "Контроль",
+        description: "После разминки и только при полном восстановлении. Один непрерывный подход без резинки; остановись при ухудшении техники или боли. Пропусти при усталости. Сохрани фактические повторения." }];
+    }
+    for (const exercise of exerciseKeys) {
+      weeklyCeiling[exercise] = 0;
+      reference[exercise] = previous?.adaptation?.reference?.[exercise] ?? reference[exercise];
+    }
+  }
+  const plan = { ...calendar, engine, testWeek: control, deloadWeek: deload, crossfitFactor: 1,
+    rationale: (control ? "Контрольные замеры вместо обычной нагрузки." : "Нагрузка по целям, текущим максимумам, профильным повторениям и RPE.") +
+      (deload ? " " + deloadReasonLabel(assessment.reason) + "." : "") +
+      (reassess.length ? " Есть движения без повторений: уточни проверенные максимумы или сопротивление резинки перед возвращением нагрузки." : ""),
+    adaptation: { revision: 22, strictMaximum: report.strictPulls, reference, weeklyCeiling, forecast, readiness, bandReference, cadenceGoals: {}, painClearance: clearance } };
   const candidate = structuredClone(application);
   candidate.plans.push(plan);
   candidate.viewWeek = plan.index;
@@ -405,6 +477,6 @@ export function previewSimpleWeek(source, options = {}) {
   candidate.step = 3;
   const validated = validateBackup(candidate);
   return { status: "preview", options: structuredClone({ ...options, simple: true }), signature: sourceSignature(application),
-    asOf, report, proposal: { roles, tasks, week: report.week, deload }, candidate: validated,
+    asOf, report, proposal: { roles, tasks: control ? [] : tasks, week: report.week, deload, control }, candidate: validated,
     plan: validated.plans.at(-1), deloadAssessment: assessment };
 }
