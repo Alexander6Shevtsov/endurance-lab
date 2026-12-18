@@ -146,6 +146,8 @@ function adaptiveMetadata(value) {
   if (weeklyCeiling && exerciseKeys.some(exercise => weeklyCeiling[exercise] > reference[exercise])) invalid();
   return {
     reference,
+    ...(value.revision !== undefined ? { revision: integer(value.revision, 22, 22) } : {}),
+    ...(value.strictMaximum !== undefined ? { strictMaximum: integer(value.strictMaximum, 0, 9999) } : {}),
     ...(weeklyCeiling !== undefined ? { weeklyCeiling } : {}),
     forecast: movementMap(value.forecast, amount => integer(amount, 0, 999999)),
     readiness: movementMap(value.readiness, amount => number(amount, .5, 1)),
@@ -181,7 +183,11 @@ function plan(value) {
   if (adaptation?.weeklyCeiling) {
     for (const exercise of exerciseKeys) {
       const tasks = days.flatMap(day => day.tasks).filter(item => item.exercise === exercise);
-      if (tasks.some(item => item.test || !item.setTargets || !item.variant)) invalid();
+      if (tasks.some(item => item.test
+        ? adaptation.revision !== 22 || value.testWeek !== true || item.bandCode !== "off" || item.strengthBand ||
+          item.sets !== 1 || item.reps !== 0 || item.target !== 0 || !item.variant ||
+          ["assisted", "resisted"].includes(item.variant)
+        : value.testWeek === true || !item.setTargets || !item.variant)) invalid();
       const scheduled = tasks.filter(item => item.variant !== "resisted" && item.variant !== "assisted")
         .reduce((total, item) => total + item.target, 0);
       if (scheduled > Math.max(0, adaptation.weeklyCeiling[exercise] - adaptation.forecast[exercise])) invalid();

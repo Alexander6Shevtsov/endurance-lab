@@ -249,7 +249,7 @@ function renderTrainingSession(plan,dayInfo){
     const count=saved?.actual?.[task.taskId]??"";
     const exerciseLabel=exerciseInfo[task.exercise]?.title||task.exercise;
     const techniqueLabel=task.exercise==="pulls"?({strict:"Строгие",butterfly:"Butterfly",kipping:"Kipping",assisted:"С помощью"}[task.variant]??(task.taskId==="strength_strict"?"Строгие":"")):"";
-    const name=exerciseLabel+(techniqueLabel?" · "+techniqueLabel:"");
+    const name=exerciseLabel+(techniqueLabel?" · "+techniqueLabel:"")+(task.test&&plan.adaptation?.revision===22?" · один подход без боли":"");
     const originalTargets=task.setTargets??Array.from({length:task.sets},()=>task.reps);
     const prescription=saved?.taskFeedback?.[task.taskId]?.dayPrescription;
     const targets=prescription?.setTargets??originalTargets;
@@ -287,7 +287,7 @@ function renderInsight(plan){
   const percentage=Math.round(summary.required?summary.finished/summary.required*100:0);
   const following=estimateNextAdjustment(plan,summary);
   const warning=summary.sessionsWithPain>0||Boolean(plan.engine&&plan.days.some(day=>{const log=getWeekLog(plan.index,day.index);return log?.crossfit?.pain||Object.values(log?.crossfit?.movements??{}).some(row=>row.pain)||Object.values(log?.taskFeedback??{}).some(row=>row.pain);}));
-  return `<aside class="insight-panel"><div class="insight-heading"><h3>Итоги недели</h3><span class="week-counter">${plan.weekNumber}/16${plan.index>=16?"+":""}</span></div><div class="big-progress"><div class="ring" style="--progress:${percentage}%"><span>${percentage}%</span></div><div><div class="insight-metric">${summary.finished} / ${summary.required}</div><div class="insight-caption">профильных тренировок</div></div></div><div class="insight-divider"></div><div><div class="mini-stat"><span>Задания</span><strong>${summary.checkedCount}/${summary.taskCount||summary.required}</strong></div>${summary.adjustedCount?`<div class="mini-stat"><span>Скорректированные задания</span><strong>${summary.adjustedCount}</strong></div>`:""}${summary.pausedCount?`<div class="mini-stat"><span>Согласованные пропуски</span><strong>${summary.pausedCount}</strong></div>`:""}<div class="mini-stat"><span>Свои упражнения</span><strong>${summary.extraCount}</strong></div><div class="mini-stat"><span>Средний RPE</span><strong>${summary.averageExertion?summary.averageExertion.toFixed(1):"—"}/10</strong></div><div class="mini-stat"><span>Дни с отметкой восстановления</span><strong>${completedRecovery}/${recoveryDays.length}</strong></div></div><div class="action-panel"><h3>${warning?"Нужна осторожность":"Следующая адаптация"}</h3><p>${warning?"Есть отметка о боли. Не выполняй провоцирующие движения; интенсивность будет снижена.":escapeHTML(plan.engine?"Следующая неделя рассчитывается индивидуально по каждому упражнению.":following.rationale)}</p><div class="progress-tags"><span class="progress-tag ${plan.deloadWeek?"alert":"good"}">${weekTypeLabel(plan)}</span><span class="progress-tag">${plan.engine?(plan.adaptation?.weeklyCeiling?"Engine 2.1":"Engine 2.0"):`${Math.round(plan.crossfitFactor*100||100)}% из-за CrossFit`}</span></div></div><div class="light-note">Прошедшие недели не пересчитываются. Дополнительные упражнения и RPE влияют на следующий план.</div></aside>`;
+  return `<aside class="insight-panel"><div class="insight-heading"><h3>Итоги недели</h3><span class="week-counter">${plan.weekNumber}/16${plan.index>=16?"+":""}</span></div><div class="big-progress"><div class="ring" style="--progress:${percentage}%"><span>${percentage}%</span></div><div><div class="insight-metric">${summary.finished} / ${summary.required}</div><div class="insight-caption">профильных тренировок</div></div></div><div class="insight-divider"></div><div><div class="mini-stat"><span>Задания</span><strong>${summary.checkedCount}/${summary.taskCount||summary.required}</strong></div>${summary.adjustedCount?`<div class="mini-stat"><span>Скорректированные задания</span><strong>${summary.adjustedCount}</strong></div>`:""}${summary.pausedCount?`<div class="mini-stat"><span>Согласованные пропуски</span><strong>${summary.pausedCount}</strong></div>`:""}<div class="mini-stat"><span>Свои упражнения</span><strong>${summary.extraCount}</strong></div><div class="mini-stat"><span>Средний RPE</span><strong>${summary.averageExertion?summary.averageExertion.toFixed(1):"—"}/10</strong></div><div class="mini-stat"><span>Дни с отметкой восстановления</span><strong>${completedRecovery}/${recoveryDays.length}</strong></div></div><div class="action-panel"><h3>${warning?"Нужна осторожность":"Следующая адаптация"}</h3><p>${warning?"Есть отметка о боли. Не выполняй провоцирующие движения; интенсивность будет снижена.":escapeHTML(plan.adaptation?.revision===22?plan.rationale:plan.engine?"Следующая неделя рассчитывается индивидуально по каждому упражнению.":following.rationale)}</p><div class="progress-tags"><span class="progress-tag ${plan.deloadWeek?"alert":"good"}">${weekTypeLabel(plan)}</span><span class="progress-tag">${plan.engine?(plan.adaptation?.revision===22?"Engine 2.2":plan.adaptation?.weeklyCeiling?"Engine 2.1":"Engine 2.0"):`${Math.round(plan.crossfitFactor*100||100)}% из-за CrossFit`}</span></div></div><div class="light-note">Прошедшие недели не пересчитываются. Дополнительные упражнения и RPE влияют на следующий план.</div></aside>`;
 }
 function renderLongHistory(){
   const measured=[];
@@ -365,7 +365,7 @@ function renderDashboard(){
   <div class="week-layout"><section class="weekly-panel"><div class="week-panel-heading"><h3>Твоя неделя</h3><span class="week-counter">${plan.testWeek?"Контрольные подходы":plan.deloadWeek?"Снижение нагрузки":`${summary.required} профильных занятия`}</span></div><div class="day-list">${plan.days.map(entry=>renderDayChip(plan,entry)).join("")}</div>${renderDayDetail(plan,dayInfo)}</section>${renderInsight(plan)}</div>
   ${dayInfo.kind==="training"&&dayInfo.role==="strength"&&!plan.testWeek&&!plan.deloadWeek?`<div class="info-box" style="margin-top:14px"><strong>Силовой день:</strong> ${strengthSummary}. ${plan.engine?"Сопротивление выбирается вручную, повторения адаптируются отдельно.":"RPE 7–8; повышение резинки только после двух успешных тренировок на верхней границе диапазона."} ${plan.engine?"Если WOD нагружает те же мышцы, скорректируй профильную работу после CrossFit.":"Силовая работа <strong>заменяет</strong> аналогичные упражнения WOD."}</div>`:""}
   ${last&&!plan.testWeek&&plan.days.some(day=>day.date>localISOString(new Date())&&day.tasks.length)?`<section class="chart-panel next-week-panel"><div><h3>Корректировка текущей недели</h3><p class="light-note">Учитывай дополнительную нагрузку и восстановление. Только будущие дни без записей.</p></div><button type="button" class="secondary-button" data-action="replan-week">Пересчитать остаток недели</button></section>`:""}
-  ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">Нагрузка автоматически рассчитывается по максимумам, повторениям и RPE.</p></div><div class="dashboard-actions"><button type="button" class="primary-button" data-action="generate-next">Сформировать неделю ${plan.weekNumber+1} ↗</button></div></section>`:""}
+  ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">Нагрузка автоматически рассчитывается по максимумам, повторениям и RPE.</p></div><div class="dashboard-actions"><button type="button" class="primary-button" data-action="generate-next">${addDays(plan.startDate,13)<localISOString(new Date())?"Возобновить план":"Сформировать неделю "+(plan.weekNumber+1)} ↗</button></div></section>`:""}
   <details class="history-collapse"><summary>История и график прогресса</summary>${renderLongHistory()}${renderChart()}${renderProgressForecast()}</details>
   <div class="toolbar"><button class="ghost-button small-button" data-action="export-backup">↓ Резервная копия</button><button class="ghost-button small-button" data-action="import-backup">↑ Импорт</button><button class="ghost-button small-button" data-action="print-plan">⎙ Печать</button><button class="ghost-button small-button" data-action="reset-all">Сбросить программу</button></div>
   <div class="footer"><span>Прогрессия — консервативная тренировочная эвристика. При боли или ухудшении техники нагрузку уменьшают.</span></div>`;
@@ -485,7 +485,7 @@ async function saveTrainingSession(){
     const prescription=oldFeedback?.dayPrescription;
     if(prescription&&!marked){showToast("Сохрани отметку ранее принятого задания.");return;}
     if(marked){
-      const amount=observed===""?null:numericValue(observed,task.test?1:0,99999);
+      const amount=observed===""?null:numericValue(observed,task.test?1:0,task.test?9999:99999);
       if(amount===null){showToast("Введи число повторений: "+exerciseInfo[task.exercise].title);input?.focus();return;}
       if(prescription?.phase==="pause"&&amount!==0){showToast("Для согласованного пропуска укажи 0.");return;}
       checks[task.taskId]=true;
@@ -500,8 +500,9 @@ async function saveTrainingSession(){
             if(Object.hasOwn(feedback,field)){delete feedback[field];invalidatedDetails=true;}
           }
         }
+        if(task.test&&plan.adaptation?.revision===22)feedback.uninterrupted=true;
         if(Object.keys(feedback).length)taskFeedback[task.taskId]=feedback;
-      }else if((task.test||dayInfo.role==="long")&&amount>0&&!previous?.checks?.[task.taskId]){
+      }else if((task.test||dayInfo.role==="long")&&amount>0&&(!previous?.checks?.[task.taskId]||task.test&&plan.adaptation?.revision===22)){
         taskFeedback[task.taskId]={uninterrupted:true};
       }
     }else{
@@ -641,16 +642,21 @@ async function generateNextWeek(keepPainPaused=false){
   const previous=application.plans.at(-1);
   if(!previous){showToast("Сначала сформируй первую неделю.");return;}
   const asOf=localISOString(new Date());
+  if(previous.days.at(-1).date>=asOf){showToast("Следующая неделя доступна с "+formatDate(addDays(previous.startDate,7))+". Сохрани оставшиеся результаты.");return;}
   const report=inspectTrainingHistory(application);
   const unresolved=exerciseKeys.filter(exercise=>report.painEvents[exercise].length&&
     JSON.stringify(report.painEvents[exercise])!==JSON.stringify(previous.adaptation?.painClearance?.[exercise]??[]));
   const openPreview=(clearance={})=>{
     const preview=previewNextAdaptiveWeek(application,{simple:true,asOf,painClearance:clearance});
+    if(preview.status==="cycle-expired"){showToast("Календарный цикл 64 недель завершился. Экспортируй историю и начни новый цикл.");return;}
     if(preview.status!=="preview"){showToast("Не удалось рассчитать следующую неделю.");return;}
     const unfinished=previous.days.at(-1).date>=asOf;
     const paused=unresolved.filter(exercise=>!clearance[exercise]);
     const message=[unfinished?"Текущая неделя ещё не закончена.":"Нагрузка рассчитана по максимумам, фактическим повторениям и RPE.",
+      preview.missedWeeks?("Пропущенных календарных недель: "+preview.missedWeeks+". Они будут сохранены без заданий и результатов. Возобновляем план на текущей неделе."):"",
+      preview.calendarLimited?"Все доступные профильные дни уже прошли; дождись следующей недели.":"",
       preview.plan.deloadWeek?"Запланирована разгрузочная неделя.":"",
+      preview.plan.testWeek?"Запланированы контрольные замеры вместо обычной нагрузки. Пропусти их при усталости.":"",
       paused.length?"На паузе из-за боли: "+paused.map(exercise=>exerciseInfo[exercise].short).join(", ")+".":"",
       "Предыдущие недели и результаты сохранятся."].filter(Boolean).join(" ");
     requestConfirmation({title:"Создать неделю "+preview.plan.weekNumber+"?",message,confirmLabel:"Создать неделю",onConfirm:async()=>{
@@ -857,7 +863,17 @@ backupFile.addEventListener("change",event=>{
 });
 selectScope(null, true);
 const offlineWorker = "serviceWorker" in navigator
-  ? navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => null)
+  ? navigator.serviceWorker.register("./sw.js").then(registration => {
+    const announceUpdate=()=>showToast("Доступно обновление. Сохрани результаты и закрой все вкладки Endurance Lab, затем открой сайт снова.");
+    if(registration.waiting&&navigator.serviceWorker.controller)announceUpdate();
+    registration.addEventListener("updatefound",()=>{
+      const worker=registration.installing;
+      worker?.addEventListener("statechange",()=>{
+        if(worker.state==="installed"&&navigator.serviceWorker.controller)announceUpdate();
+      });
+    });
+    return navigator.serviceWorker.ready;
+  }).catch(() => null)
   : Promise.resolve(null);
 account = startAccountUI({
   selectScope,
