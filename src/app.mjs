@@ -365,7 +365,7 @@ function renderDashboard(){
   <div class="week-layout"><section class="weekly-panel"><div class="week-panel-heading"><h3>Твоя неделя</h3><span class="week-counter">${plan.testWeek?"Контрольные подходы":plan.deloadWeek?"Снижение нагрузки":`${summary.required} профильных занятия`}</span></div><div class="day-list">${plan.days.map(entry=>renderDayChip(plan,entry)).join("")}</div>${renderDayDetail(plan,dayInfo)}</section>${renderInsight(plan)}</div>
   ${dayInfo.kind==="training"&&dayInfo.role==="strength"&&!plan.testWeek&&!plan.deloadWeek?`<div class="info-box" style="margin-top:14px"><strong>Силовой день:</strong> ${strengthSummary}. ${plan.engine?"Сопротивление выбирается вручную, повторения адаптируются отдельно.":"RPE 7–8; повышение резинки только после двух успешных тренировок на верхней границе диапазона."} ${plan.engine?"Если WOD нагружает те же мышцы, скорректируй профильную работу после CrossFit.":"Силовая работа <strong>заменяет</strong> аналогичные упражнения WOD."}</div>`:""}
   ${last&&!plan.testWeek&&plan.days.some(day=>day.date>localISOString(new Date())&&day.tasks.length)?`<section class="chart-panel next-week-panel"><div><h3>Корректировка текущей недели</h3><p class="light-note">Учитывай дополнительную нагрузку и восстановление. Только будущие дни без записей.</p></div><button type="button" class="secondary-button" data-action="replan-week">Пересчитать остаток недели</button></section>`:""}
-  ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">Нагрузка автоматически рассчитывается по максимумам, повторениям и RPE.</p></div><div class="dashboard-actions"><button type="button" class="primary-button" data-action="generate-next">Сформировать неделю ${plan.weekNumber+1} ↗</button></div></section>`:""}
+  ${last?`<section class="chart-panel next-week-panel"><div><h3>Следующая неделя</h3><p class="light-note" style="margin:5px 0 0">Нагрузка автоматически рассчитывается по максимумам, повторениям и RPE.</p></div><div class="dashboard-actions"><button type="button" class="primary-button" data-action="generate-next">${addDays(plan.startDate,13)<localISOString(new Date())?"Возобновить план":"Сформировать неделю "+(plan.weekNumber+1)} ↗</button></div></section>`:""}
   <details class="history-collapse"><summary>История и график прогресса</summary>${renderLongHistory()}${renderChart()}${renderProgressForecast()}</details>
   <div class="toolbar"><button class="ghost-button small-button" data-action="export-backup">↓ Резервная копия</button><button class="ghost-button small-button" data-action="import-backup">↑ Импорт</button><button class="ghost-button small-button" data-action="print-plan">⎙ Печать</button><button class="ghost-button small-button" data-action="reset-all">Сбросить программу</button></div>
   <div class="footer"><span>Прогрессия — консервативная тренировочная эвристика. При боли или ухудшении техники нагрузку уменьшают.</span></div>`;
@@ -648,10 +648,13 @@ async function generateNextWeek(keepPainPaused=false){
     JSON.stringify(report.painEvents[exercise])!==JSON.stringify(previous.adaptation?.painClearance?.[exercise]??[]));
   const openPreview=(clearance={})=>{
     const preview=previewNextAdaptiveWeek(application,{simple:true,asOf,painClearance:clearance});
+    if(preview.status==="cycle-expired"){showToast("Календарный цикл 64 недель завершился. Экспортируй историю и начни новый цикл.");return;}
     if(preview.status!=="preview"){showToast("Не удалось рассчитать следующую неделю.");return;}
     const unfinished=previous.days.at(-1).date>=asOf;
     const paused=unresolved.filter(exercise=>!clearance[exercise]);
     const message=[unfinished?"Текущая неделя ещё не закончена.":"Нагрузка рассчитана по максимумам, фактическим повторениям и RPE.",
+      preview.missedWeeks?("Пропущенных календарных недель: "+preview.missedWeeks+". Они будут сохранены без заданий и результатов. Возобновляем план на текущей неделе."):"",
+      preview.calendarLimited?"Все доступные профильные дни уже прошли; дождись следующей недели.":"",
       preview.plan.deloadWeek?"Запланирована разгрузочная неделя.":"",
       preview.plan.testWeek?"Запланированы контрольные замеры вместо обычной нагрузки. Пропусти их при усталости.":"",
       paused.length?"На паузе из-за боли: "+paused.map(exercise=>exerciseInfo[exercise].short).join(", ")+".":"",
