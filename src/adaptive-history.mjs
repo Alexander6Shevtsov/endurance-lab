@@ -40,7 +40,7 @@ function reportedTask(plan, day, task, log, legacyTechnique) {
     ...(task.restSeconds !== undefined ? { plannedRestSeconds: task.restSeconds } : {}),
     ...(task.targetCadence !== undefined ? { plannedCadence: task.targetCadence } : {}),
     ...(Number.isInteger(rpe) ? { rpe } : {}),
-    pain: log?.saved === true && (log.pain === true || feedback?.pain === true),
+    pain: log?.saved === true && (log.pain === true || log.taskFeedback?.[task.taskId]?.pain === true),
     sessionRPE: log?.saved ? log.exertion ?? null : null
   };
 }

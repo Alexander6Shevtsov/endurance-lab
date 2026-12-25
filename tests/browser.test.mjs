@@ -217,6 +217,7 @@ async function oobCode(email, type) {
 test("Локальная программа, тренировки, JSON, мобильная ширина и запуск без сети", { timeout: 75_000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true });
   const page = await pageFor(context);
+  await page.clock.setFixedTime(new Date("2026-03-09T12:00:00Z"));
   await page.goto(origin);
   await action(page, "navigate", '[data-index="1"]').click();
   await page.locator("#goal_pulls").fill("0");
@@ -1436,13 +1437,12 @@ test("Automatic next-week planning needs only confirmation and syncs without cha
     assert.ok(plan.days.flatMap(day => day.tasks).some(task => task.variant === "strict"));
     await second.goto(origin);
     await signIn(second, email, password);
-    await second.getByText("Engine 2.1", { exact: true }).waitFor();
+    await second.getByText("Engine 2.2", { exact: true }).waitFor();
     assert.equal(await action(second, "next-view-week").isDisabled(), true);
     await action(second, "generate-next").click();
-    await action(second, "confirm-pending").waitFor();
+    await second.getByText(/Следующая неделя доступна с/).waitFor();
     assert.equal(await second.locator("#adaptiveForm").count(), 0);
     assert.deepEqual(await getRecords(), after);
-    await action(second, "close-dialog").click();
     await trainingDay(page);
     const check = page.locator("[data-task-check]").first();
     const actual = page.locator("[data-task-actual]").first();
@@ -1563,4 +1563,213 @@ test("New service worker shell bypasses stale HTTP cache without removing local 
     shellCacheProbe = null;
     await context.close();
   }
+});
+
+test("Engine 2.2 control week saves a real continuous result without adding WOD", { timeout: 45000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+  try {
+    const page = await pageFor(context);
+    await page.goto(origin);
+    await until(page, "#syncStatus", "local");
+    const controlDay = await page.evaluate(async () => {
+      const { initialApplication } = await import("./src/initial.mjs");
+      const { previewSimpleWeek, applyNextAdaptiveWeek } = await import("./src/adaptive-next-week.mjs");
+      const { addDays } = await import("./src/shared.mjs");
+      let application = initialApplication();
+      application.settings.startDate = "2026-03-02";
+      application.settings.bandsEnabled = false;
+      application.baseline = { pulls: 25, pushes: 36, squats: 80 };
+      application.strictPulls = 20;
+      for (let week = 0; week < 8; week++) {
+        const input = { simple: true, firstWeek: week === 0, asOf: addDays(application.settings.startDate, week * 7) };
+        application = applyNextAdaptiveWeek(application, previewSimpleWeek(application, input), input.asOf);
+        if (week === 7) break;
+        for (const day of application.plans.at(-1).days.filter(day => day.tasks.length)) {
+          application.logs[`${week}-${day.index}`] = { saved: true, exertion: 5,
+            checks: Object.fromEntries(day.tasks.map(task => [task.taskId, true])),
+            actual: Object.fromEntries(day.tasks.map(task => [task.taskId, task.target])),
+            taskExertions: Object.fromEntries(day.tasks.map(task => [task.taskId, 5])),
+            taskFeedback: Object.fromEntries(day.tasks.map(task => [task.taskId, { uninterrupted: true }])) };
+        }
+      }
+      const day = application.plans.at(-1).days.find(day => day.tasks.some(task => task.exercise === "pulls"));
+      application.selectedDay = day.index;
+      localStorage.setItem("endurance_lab_personal_plan_v3", JSON.stringify({ ...application, version: 3 }));
+      return day.index;
+    });
+    await page.reload();
+    await page.getByText("Engine 2.2", { exact: true }).waitFor();
+    await page.locator('[data-task-check="test_pulls"]').check();
+    await page.locator('[data-task-actual="test_pulls"]').fill("29");
+    await page.locator("#sessionExertion").selectOption("7");
+    await action(page, "save-session").click();
+    await page.getByText("Тренировка сохранена. Прогресс обновлён.").waitFor();
+    const recorded = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")));
+    assert.equal(recorded.logs[`7-${controlDay}`].actual.test_pulls, 29);
+    assert.equal(recorded.logs[`7-${controlDay}`].taskFeedback.test_pulls.uninterrupted, true);
+    const taskCounter = page.locator(".mini-stat").filter({hasText:/^Задания/}).locator("strong");
+    assert.equal(await taskCounter.innerText(), "1/3");
+    for (const [exercise, amount, completed] of [["pushes",40,2],["squats",90,3]]) {
+      const dayIndex = recorded.plans.at(-1).days.find(day=>day.tasks.some(task=>task.exercise===exercise)).index;
+      await selectDay(page, page.locator(`.day-chip[data-index="${dayIndex}"]`));
+      await page.locator(`[data-task-check="test_${exercise}"]`).check();
+      await page.locator(`[data-task-actual="test_${exercise}"]`).fill(String(amount));
+      await page.locator("#sessionExertion").selectOption("9");
+      if(exercise==="squats")await page.locator('[data-task-pain="test_squats"]').check();
+      await action(page,"save-session").click();
+      await page.waitForFunction(count=>[...document.querySelectorAll(".mini-stat")].some(row=>row.textContent===`Задания${count}/3`),completed);
+      assert.equal(await taskCounter.innerText(),`${completed}/3`);
+    }
+    const confirmed=await page.evaluate(async()=>{
+      const {createTraining}=await import("./src/training.mjs");
+      const current=JSON.parse(localStorage.getItem("endurance_lab_personal_plan_v3"));
+      return createTraining(()=>current).currentMaxima();
+    });
+    assert.deepEqual(confirmed,{pulls:29,pushes:40,squats:80});
+    assert.equal(await page.locator("#wodState").count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await context.close();
+  }
+});
+
+
+test("Engine 2.2 resumes the current week after an expired calendar interval", { timeout: 45000 }, async () => {
+  const context = await browser.newContext({ serviceWorkers: "block", timezoneId: "UTC", viewport: { width: 375, height: 812 } });
+  try {
+    const page = await pageFor(context);
+    await page.clock.setFixedTime(new Date("2026-12-18T12:00:00Z"));
+    await page.goto(origin);
+    await until(page, "#syncStatus", "local");
+    const original = await page.evaluate(async () => {
+      const { initialApplication } = await import("./src/initial.mjs");
+      const { previewSimpleWeek, applyNextAdaptiveWeek } = await import("./src/adaptive-next-week.mjs");
+      const profile = initialApplication();
+      profile.settings.startDate = "2026-10-01";
+      profile.settings.bandsEnabled = false;
+      profile.baseline = { pulls: 25, pushes: 36, squats: 80 };
+      profile.strictPulls = 20;
+      const options = { simple: true, firstWeek: true, asOf: profile.settings.startDate };
+      const application = applyNextAdaptiveWeek(profile, previewSimpleWeek(profile, options), options.asOf);
+      for (const day of application.plans[0].days.filter(day => day.tasks.length)) {
+        application.logs[`0-${day.index}`] = { saved: true, exertion: 6,
+          checks: Object.fromEntries(day.tasks.map(task => [task.taskId, true])),
+          actual: Object.fromEntries(day.tasks.map(task => [task.taskId, task.target])),
+          taskExertions: Object.fromEntries(day.tasks.map(task => [task.taskId, 6])),
+          taskFeedback: Object.fromEntries(day.tasks.filter(task => day.role === "long").map(task => [task.taskId, { uninterrupted: true }])) };
+      }
+      localStorage.setItem("endurance_lab_personal_plan_v3", JSON.stringify(application));
+      return application;
+    });
+    await page.reload();
+    await page.getByText("Engine 2.2", { exact: true }).waitFor();
+    await action(page, "generate-next").click();
+    assert.match(await page.locator("#confirmationText").innerText(), /Пропущенных календарных недель: 10/);
+    assert.match(await page.locator("#confirmationTitle").innerText(), /12/);
+    await action(page, "confirm-pending").click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("endurance_lab_personal_plan_v3")).plans.length === 12);
+    const saved = JSON.parse(await page.evaluate(() => localStorage.getItem("endurance_lab_personal_plan_v3")));
+    assert.deepEqual(saved.plans[0], original.plans[0]);
+    assert.deepEqual(saved.logs, original.logs);
+    assert.equal(saved.plans.at(-1).startDate, "2026-12-17");
+    assert.deepEqual(saved.plans.at(-1).days.filter(day => day.tasks.length).map(day => day.date), ["2026-12-19", "2026-12-22"]);
+    assert.equal(saved.selectedDay, 5);
+    await page.reload();
+    await page.getByText("Engine 2.2", { exact: true }).waitFor();
+    await action(page, "previous-week").click();
+    await page.getByText("Календарный пропуск", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await context.close();
+  }
+});
+test("Engine 2.2 calendar notice distinguishes dirty draft and deadline; strength heading reflects actual bands", {timeout:45000}, async()=>{
+  const context=await browser.newContext({serviceWorkers:"block",timezoneId:"UTC"});
+  try {
+    const page=await pageFor(context);
+    await page.clock.setFixedTime(new Date("2026-03-05T12:00:00Z"));
+    await page.goto(origin);
+    await until(page,"#syncStatus","local");
+    const first=await page.evaluate(async()=>{
+      const {initialApplication}=await import("./src/initial.mjs");
+      const {previewSimpleWeek,applyNextAdaptiveWeek}=await import("./src/adaptive-next-week.mjs");
+      const source=initialApplication();
+      source.settings.startDate="2026-03-02";source.settings.bandsEnabled=false;
+      source.baseline={pulls:25,pushes:36,squats:80};source.strictPulls=20;
+      const options={simple:true,firstWeek:true,asOf:source.settings.startDate};
+      const application=applyNextAdaptiveWeek(source,previewSimpleWeek(source,options),options.asOf);
+      const day=application.plans[0].days.find(day=>day.role==="strength");
+      application.selectedDay=day.index;
+      localStorage.setItem("endurance_lab_personal_plan_v3", JSON.stringify(application));
+      return day.index;
+    });
+    await page.reload();
+    await page.getByText("Engine 2.2",{exact:true}).waitFor();
+    await selectDay(page,page.locator(`.day-chip[data-index="${first}"]`));
+    assert.equal(await page.locator(".session-top h3").innerText(),"Сила");
+    await action(page,"generate-next").click();
+    assert.match(await page.locator("#toastMessage").innerText(),/Следующая неделя доступна с/);
+    assert.doesNotMatch(await page.locator("#toastMessage").innerText(),/сохрани/i);
+    await page.locator("#sessionNotes").fill("Несохранённая заметка");
+    await action(page,"generate-next").click();
+    await page.getByText(/Сначала сохрани редактируемую тренировку/).waitFor();
+    assert.match(await page.locator("#toastMessage").innerText(),/Следующая неделя доступна с/);
+    await page.clock.setFixedTime(new Date("2026-03-09T12:00:00Z"));
+    await action(page,"generate-next").click();
+    await page.waitForFunction(()=>document.getElementById("toastMessage").textContent==="Сначала сохрани редактируемую тренировку.");
+    assert.doesNotMatch(await page.locator("#toastMessage").innerText(),/Следующая неделя доступна с/);
+  } finally { await context.close(); }
+});
+
+test("Engine 2.2 requires explicit movement-specific recovery and blocks unconfirmed legacy clearance", {timeout:45000}, async()=>{
+  const context=await browser.newContext({serviceWorkers:"block",timezoneId:"UTC"});
+  try {
+    const page=await pageFor(context);
+    await page.clock.setFixedTime(new Date("2026-03-06T12:00:00Z"));
+    await page.goto(origin);
+    await until(page,"#syncStatus","local");
+    const seeded=await page.evaluate(async()=>{
+      const {initialApplication}=await import("./src/initial.mjs");
+      const {previewSimpleWeek,applyNextAdaptiveWeek}=await import("./src/adaptive-next-week.mjs");
+      const {inspectTrainingHistory}=await import("./src/adaptive-history.mjs");
+      const source=initialApplication();
+      source.settings.startDate="2026-03-02";source.settings.bandsEnabled=false;
+      source.baseline={pulls:25,pushes:36,squats:80};source.strictPulls=20;
+      const options={simple:true,firstWeek:true,asOf:source.settings.startDate};
+      const application=applyNextAdaptiveWeek(source,previewSimpleWeek(source,options),options.asOf);
+      const healthy=application.plans[0].days.find(day=>day.role==="strength");
+      application.logs[`0-${healthy.index}`]={saved:true,exertion:5,checks:Object.fromEntries(healthy.tasks.map(task=>[task.taskId,true])),actual:Object.fromEntries(healthy.tasks.map(task=>[task.taskId,task.target])),taskExertions:Object.fromEntries(healthy.tasks.map(task=>[task.taskId,5]))};
+      const first=application.plans[0].days.find(day=>day.role==="density");
+      const injured=first.tasks.filter(task=>["squats","pushes"].includes(task.exercise));
+      application.logs[`0-${first.index}`]={saved:true,exertion:6,checks:Object.fromEntries(injured.map(task=>[task.taskId,true])),actual:Object.fromEntries(injured.map(task=>[task.taskId,1])),taskFeedback:Object.fromEntries(injured.map(task=>[task.taskId,{pain:true}]))};
+      const report=inspectTrainingHistory(application);
+      application.plans[0].adaptation.painClearance={squats:report.painEvents.squats};
+      delete application.plans[0].adaptation.painRecovery;
+      const future=application.plans[0].days.find(day=>day.index!==first.index&&day.date>= "2026-03-06"&&day.tasks.some(task=>task.exercise==="squats"));
+      application.selectedDay=future.index;
+      localStorage.setItem("endurance_lab_personal_plan_v3",JSON.stringify(application));
+      return {day:future.index,blocked:future.tasks.filter(task=>task.exercise==="squats").map(task=>task.taskId),logs:application.logs};
+    });
+    await page.reload();
+    await page.getByText("Engine 2.2",{exact:true}).waitFor();
+    await selectDay(page,page.locator(`.day-chip[data-index="${seeded.day}"]`));
+    for(const taskId of seeded.blocked)assert.equal(await page.locator(`[data-task-check="${taskId}"]`).count(),0);
+    await page.getByText(/задание на паузе из-за боли/).first().waitFor();
+    await page.clock.setFixedTime(new Date("2026-03-09T12:00:00Z"));
+    await action(page,"generate-next").click();
+    assert.equal(await page.locator('[data-pain-clearance="squats"]').isChecked(),false);
+    assert.equal(await page.locator('[data-pain-clearance="pushes"]').isChecked(),false);
+    await page.locator('[data-pain-clearance="squats"]').check();
+    await action(page,"confirm-pending").click();
+    assert.match(await page.locator("#confirmationText").innerText(),/На паузе из-за боли:/);
+    await action(page,"confirm-pending").click();
+    await page.waitForFunction(()=>JSON.parse(localStorage.getItem("endurance_lab_personal_plan_v3")).plans.length===2);
+    const result=JSON.parse(await page.evaluate(()=>localStorage.getItem("endurance_lab_personal_plan_v3")));
+    assert.deepEqual(result.logs,seeded.logs);
+    const next=result.plans.at(-1);
+    assert.ok(next.adaptation.painRecovery.squats.returning);
+    assert.equal(next.days.flatMap(day=>day.tasks).some(task=>task.exercise==="pushes"),false);
+    const returning=next.days.flatMap(day=>day.tasks).filter(task=>task.exercise==="squats");
+    assert.ok(returning.length>0&&returning.every(task=>task.targetRPE<=5));
+  } finally {await context.close();}
 });

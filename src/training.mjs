@@ -1,4 +1,4 @@
-import { addDays, bandOptions, clamp, exerciseKeys, getWeekdayEntry, makeChronologicalDays, numericValue } from "./shared.mjs";
+import { addDays, bandOptions, clamp, exerciseKeys, getWeekdayEntry, makeChronologicalDays, missedWeekRationale, numericValue } from "./shared.mjs";
 
 export function createTraining(getApplication) {
   const strengthRanges={pushes:{minimum:6,maximum:10},squats:{minimum:8,maximum:12}};
@@ -20,6 +20,12 @@ export function createTraining(getApplication) {
     return Array.isArray(days)?days.filter(value=>Number.isInteger(value)&&value>=0&&value<7):[1,3,5];
   }
   const weekIntensity = [.60,.65,.70,.40,.65,.70,.75,1,.65,.70,.75,.40,.70,.75,.80,1];
+  function validControl(plan,task,log){
+    if(plan.adaptation?.revision!==22)return true;
+    return !log.pain&&log.taskFeedback?.[task.taskId]?.uninterrupted===true&&
+      !task.strengthBand&&task.bandCode==="off"&&
+      task.variant===(task.exercise==="pulls"?getApplication().settings.technique:"bodyweight");
+  }
   function currentMaxima(beforeWeek=999){
     const maxima={...getApplication().baseline};
     const maximumEvents=[];
@@ -33,7 +39,7 @@ export function createTraining(getApplication) {
         const logEntry=getApplication().logs[`${weekIndex}-${dayInfo.index}`];
         if(!logEntry||!logEntry.saved)continue;
         for(const task of dayInfo.tasks){
-          if(!task.test||!logEntry.checks?.[task.taskId]||logEntry.taskFeedback?.[task.taskId]?.uninterrupted===false||logEntry.taskFeedback?.[task.taskId]?.pain===true)continue;
+          if(!task.test||!logEntry.checks?.[task.taskId]||logEntry.taskFeedback?.[task.taskId]?.uninterrupted===false||logEntry.taskFeedback?.[task.taskId]?.pain===true||!validControl(plan,task,logEntry))continue;
           const observed=numericValue(logEntry.actual?.[task.taskId]);
           if(observed)maximumEvents.push({week:weekIndex,key:task.exercise,amount:observed,priority:2});
         }
@@ -59,7 +65,7 @@ export function createTraining(getApplication) {
           const logEntry=getApplication().logs[`${weekIndex}-${dayInfo.index}`];
           if(!logEntry||!logEntry.saved)continue;
           for(const task of dayInfo.tasks){
-            if(task.test&&logEntry.checks?.[task.taskId]&&logEntry.taskFeedback?.[task.taskId]?.uninterrupted!==false&&logEntry.taskFeedback?.[task.taskId]?.pain!==true){
+            if(task.test&&logEntry.checks?.[task.taskId]&&logEntry.taskFeedback?.[task.taskId]?.uninterrupted!==false&&logEntry.taskFeedback?.[task.taskId]?.pain!==true&&validControl(plan,task,logEntry)){
               const actualCount=numericValue(logEntry.actual?.[task.taskId]);
               if(actualCount){latest[task.exercise]=actualCount;changed=true;}
             }
@@ -238,7 +244,13 @@ export function createTraining(getApplication) {
     for(const entry of trainingDays){
       const session=getWeekLog(weekIndex,entry.index);
       for(const task of entry.tasks){
-        if(task.test)continue;
+        if(task.test){
+          if(plan.adaptation?.revision===22){
+            taskCount++;
+            if(session?.saved&&session.checks?.[task.taskId])checkedCount++;
+          }
+          continue;
+        }
         taskCount++;
         const prescription=session?.saved&&session.checks?.[task.taskId]?session.taskFeedback?.[task.taskId]?.dayPrescription:undefined;
         const target=prescription?prescription.setTargets.reduce((total,amount)=>total+amount,0):task.target;
@@ -277,7 +289,7 @@ export function createTraining(getApplication) {
     else if(lastSummary.volumeRatio<.98){multiplier=.97;rationale="Повторы выполнены частично: небольшое снижение для закрепления техники.";}
     return {adjustment:clamp(Number((previousFactor*multiplier).toFixed(3)),.65,1.18),rationale};
   }
-  function weekTypeLabel(plan){return plan.testWeek?"Контрольные максимумы":plan.deloadWeek?"Облегчённая неделя":"Рабочая неделя";}
+  function weekTypeLabel(plan){return plan.rationale===missedWeekRationale?"Календарный пропуск":plan.testWeek?"Контрольные максимумы":plan.deloadWeek?"Облегчённая неделя":"Рабочая неделя";}
 
   function roundTarget(value){return Math.max(1,Math.floor(value));}
   return {bandSelection, bandName, selectedCrossfitDays, currentMaxima, maximumHistory, generateWeek, getWeekLog, summaryForWeek, estimateNextAdjustment, weekTypeLabel};

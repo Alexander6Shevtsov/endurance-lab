@@ -47,6 +47,8 @@ function limitTargets(targets, budget) {
   return Array.from({ length: count }, (_, position) => quotient + Number(position < remainder));
 }
 
+const variantRecoveryDescription = variant => variant === "strict" ? "Строгая техника." : variant === "kipping" ? "Kipping." : variant === "butterfly" ? "Butterfly." : "Без резинок.";
+
 function materializeTask(original, prescription, targets) {
   const variant = prescription.variant;
   const technique = variant === "strict" ? "Строгая техника." : variant === "kipping" ? "Kipping." : variant === "butterfly" ? "Butterfly." : "Без резинок.";
@@ -107,7 +109,7 @@ export function previewRemainingWeek(source, options = {}) {
     const legacyCeiling = reference ? Math.max(reference + 1, Math.floor(reference * 1.10 + 1e-8)) : 0;
     const ceiling = plan.adaptation?.weeklyCeiling ? Math.min(reference, plan.adaptation.weeklyCeiling[exercise]) : legacyCeiling;
     let budget = Math.max(0, ceiling - spent - external);
-    const pain = all.painMovements.includes(exercise) && canonicalJSON(all.painEvents[exercise]) !== canonicalJSON(plan.adaptation?.painClearance?.[exercise] ?? []);
+    const pain = all.painMovements.includes(exercise) && (plan.adaptation?.revision === 22 && !plan.adaptation.painRecovery?.[exercise] || canonicalJSON(all.painEvents[exercise]) !== canonicalJSON(plan.adaptation?.painClearance?.[exercise] ?? []));
     const incompatible = [...lockedTasks, ...upcoming].some(({ task }) => !supportedTask(task)) ||
       currentAdditional.some(row => row.exercise === exercise && row.bandCode !== "off");
     const unknownCurrent = uncertain.length > 0 || workload.movements[exercise].unknownVolume ||
@@ -168,6 +170,10 @@ export function previewRemainingWeek(source, options = {}) {
         replacement = materializeTask(entry.task, entry.prescription, bounded);
         if (replacement.restSeconds !== undefined) replacement.restSeconds = Math.max(entry.task.restSeconds ?? 180, replacement.restSeconds);
         if (entry.task.targetRPE != null) replacement.targetRPE = Math.min(entry.task.targetRPE, replacement.targetRPE);
+        if (plan.adaptation?.painRecovery?.[exercise]?.returning) {
+          replacement.targetRPE = Math.min(5, replacement.targetRPE);
+          replacement.description = `${variantRecoveryDescription(replacement.variant)} Без отказа, целевой RPE ${replacement.targetRPE}. Возвращение после боли: остановись при симптомах, не увеличивай нагрузку.`;
+        }
         if (entry.task.targetCadence === undefined) delete replacement.targetCadence;
         else if (replacement.targetCadence !== undefined) replacement.targetCadence = Math.min(entry.task.targetCadence, replacement.targetCadence);
       }

@@ -146,11 +146,17 @@ function adaptiveMetadata(value) {
   if (weeklyCeiling && exerciseKeys.some(exercise => weeklyCeiling[exercise] > reference[exercise])) invalid();
   return {
     reference,
+    ...(value.revision !== undefined ? { revision: integer(value.revision, 22, 22) } : {}),
+    ...(value.strictMaximum !== undefined ? { strictMaximum: integer(value.strictMaximum, 0, 9999) } : {}),
     ...(weeklyCeiling !== undefined ? { weeklyCeiling } : {}),
     forecast: movementMap(value.forecast, amount => integer(amount, 0, 999999)),
     readiness: movementMap(value.readiness, amount => number(amount, .5, 1)),
     cadenceGoals: movementMap(value.cadenceGoals ?? {}, amount => integer(amount, 1, 300), false),
     bandReference: movementMap(value.bandReference ?? {}, amount => integer(amount, 0, 9999), false),
+    ...(value.painRecovery !== undefined ? { painRecovery: movementMap(value.painRecovery, entry => {
+      object(entry);
+      return { startWeek: integer(entry.startWeek, 0, 63), baseline: integer(entry.baseline, 0, 999999), returning: flag(entry.returning) };
+    }, false) } : {}),
     painClearance: movementMap(value.painClearance ?? {}, events => array(events, 3000, event => {
       object(event);
       return { key: text(event.key, 250), fingerprint: text(event.fingerprint, 32000) };
@@ -181,7 +187,15 @@ function plan(value) {
   if (adaptation?.weeklyCeiling) {
     for (const exercise of exerciseKeys) {
       const tasks = days.flatMap(day => day.tasks).filter(item => item.exercise === exercise);
-      if (tasks.some(item => item.test || !item.setTargets || !item.variant)) invalid();
+      if (tasks.some(item => item.test
+        ? adaptation.revision !== 22 || value.testWeek !== true || item.bandCode !== "off" || item.strengthBand ||
+          item.sets !== 1 || item.reps !== 0 || item.target !== 0 || !item.variant ||
+          ["assisted", "resisted"].includes(item.variant)
+        : value.testWeek === true || !item.setTargets || !item.variant)) invalid();
+      const recovery = adaptation.painRecovery?.[exercise];
+      if (recovery && (recovery.startWeek > index || !adaptation.painClearance?.[exercise]?.length ||
+          recovery.returning && (adaptation.weeklyCeiling[exercise] > Math.floor(recovery.baseline / 2) ||
+          tasks.some(item => item.test || item.targetRPE == null || item.targetRPE > 5 || item.strengthBand || item.bandCode !== "off")))) invalid();
       const scheduled = tasks.filter(item => item.variant !== "resisted" && item.variant !== "assisted")
         .reduce((total, item) => total + item.target, 0);
       if (scheduled > Math.max(0, adaptation.weeklyCeiling[exercise] - adaptation.forecast[exercise])) invalid();
@@ -251,6 +265,8 @@ function crossfitFeedback(value) {
   return clean;
 }
 
+const painOnly = feedback => feedback.pain === true && Object.keys(feedback).length === 1;
+
 function result(value) {
   object(value);
   const clean = { saved: flag(value.saved) };
@@ -260,7 +276,7 @@ function result(value) {
   if (value.taskFeedback !== undefined) {
     clean.taskFeedback = taskValues(value.taskFeedback, taskFeedback);
     for (const [taskId, feedback] of Object.entries(clean.taskFeedback)) {
-      if (!clean.saved || clean.checks?.[taskId] !== true || !Number.isInteger(clean.actual?.[taskId])) invalid();
+      if (!clean.saved || !painOnly(feedback) && (clean.checks?.[taskId] !== true || !Number.isInteger(clean.actual?.[taskId]))) invalid();
       if (feedback.actualSets && feedback.actualSets.reduce((total, amount) => total + amount, 0) !== clean.actual[taskId]) invalid();
     }
   }
@@ -388,7 +404,7 @@ function validateRelationships(application) {
     }
     for (const task of dayInfo.tasks) {
       const feedback = entry.taskFeedback?.[task.taskId];
-      if (feedback && (!entry.saved || entry.checks?.[task.taskId] !== true || !Number.isInteger(entry.actual?.[task.taskId]))) invalid();
+      if (feedback && (!entry.saved || !painOnly(feedback) && (entry.checks?.[task.taskId] !== true || !Number.isInteger(entry.actual?.[task.taskId])))) invalid();
       const prescription = feedback?.dayPrescription;
       if (prescription) {
         const original = task.setTargets ?? Array.from({ length: task.sets }, () => task.reps);
