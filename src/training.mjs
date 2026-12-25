@@ -244,7 +244,13 @@ export function createTraining(getApplication) {
     for(const entry of trainingDays){
       const session=getWeekLog(weekIndex,entry.index);
       for(const task of entry.tasks){
-        if(task.test)continue;
+        if(task.test){
+          if(plan.adaptation?.revision===22){
+            taskCount++;
+            if(session?.saved&&session.checks?.[task.taskId])checkedCount++;
+          }
+          continue;
+        }
         taskCount++;
         const prescription=session?.saved&&session.checks?.[task.taskId]?session.taskFeedback?.[task.taskId]?.dayPrescription:undefined;
         const target=prescription?prescription.setTargets.reduce((total,amount)=>total+amount,0):task.target;

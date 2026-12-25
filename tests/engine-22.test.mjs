@@ -6,6 +6,9 @@ import { validateBackup, canonicalJSON, exportRecords, fromRecords, viewOf } fro
 import { addDays } from "../src/shared.mjs";
 import { createTraining } from "../src/training.mjs";
 import { inspectProgressForecast } from "../src/progress-forecast.mjs";
+import "./engine-pain.test.mjs";
+import "./engine-progression-audit.test.mjs";
+import "./engine-ui.test.mjs";
 
 function profile(bands = false, crossfitDays = [1, 3, 5]) {
   const application = initialApplication();

@@ -53,7 +53,7 @@ export function adviseCrossfitDay(source, { week, day, overlap = {}, crossfit, r
         budget = Math.max(0, budget - Math.max(actual, task.target));
       }
     }
-    const pain = report.painMovements.includes(exercise) && canonicalJSON(report.painEvents[exercise]) !== canonicalJSON(plan.adaptation.painClearance?.[exercise] ?? []);
+    const pain = report.painMovements.includes(exercise) && (plan.adaptation?.revision === 22 && !plan.adaptation.painRecovery?.[exercise] || canonicalJSON(report.painEvents[exercise]) !== canonicalJSON(plan.adaptation.painClearance?.[exercise] ?? []));
     const currentPain = currentWod?.completed === true && (currentWod.pain || movement?.pain);
     const unclearEarlier = report.crossfit.some(row => row.week === week && row.day !== day &&
       plan.days.find(entry => entry.index === row.day)?.date < selected.date && row.completed !== false &&
